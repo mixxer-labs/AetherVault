@@ -1,0 +1,328 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  Bot,
+  CalendarDays,
+  FileText,
+  GitBranch,
+  LayoutGrid,
+  Lock,
+  Moon,
+  Plus,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+  Table2,
+  Trash2,
+  Waypoints,
+  Wifi,
+} from 'lucide-react';
+import { useVault } from '../context/VaultContext';
+import { extractPlainTextFromBlocks } from '../services/markdownCodec';
+import { NOTE_TEMPLATES } from '../utils/noteStats';
+import { SPRING_BOUNCY } from '../utils/motion';
+import { GlassSurface } from './GlassSurface';
+
+interface PaletteItem {
+  id: string;
+  label: string;
+  subtitle: string;
+  group: 'Aktionen' | 'Vorlagen' | 'Notizen';
+  icon: React.ReactNode;
+  run: () => void;
+}
+
+export function CommandPalette() {
+  const {
+    commandPaletteOpen,
+    setCommandPaletteOpen,
+    notes,
+    theme,
+    toggleTheme,
+    setViewMode,
+    setSmartArea,
+    createNote,
+    createNoteFromTemplate,
+    openNoteInEditor,
+    lockVault,
+    setSecurityModalOpen,
+    setP2pModalOpen,
+    setMcpModalOpen,
+  } = useVault();
+
+  const [query, setQuery] = useState('');
+  const [selectedIdx, setSelectedIdx] = useState(0);
+
+  useEffect(() => {
+    if (commandPaletteOpen) {
+      setQuery('');
+      setSelectedIdx(0);
+    }
+  }, [commandPaletteOpen]);
+
+  const items = useMemo<PaletteItem[]>(() => {
+    const actions: PaletteItem[] = [
+      {
+        id: 'act-new',
+        label: 'Neue Notiz erstellen',
+        subtitle: 'Öffnet direkt im Block-Editor',
+        group: 'Aktionen',
+        icon: <Plus className="h-4 w-4 text-sky-500" />,
+        run: () => {
+          const n = createNote({ title: 'Neue Notiz' });
+          openNoteInEditor(n.id);
+        },
+      },
+      {
+        id: 'act-cards',
+        label: 'Ansicht: Karten (Alt + 1)',
+        subtitle: 'Schnelleingabe & Masonry-Grid',
+        group: 'Aktionen',
+        icon: <LayoutGrid className="h-4 w-4" />,
+        run: () => setViewMode('cards'),
+      },
+      {
+        id: 'act-docs',
+        label: 'Ansicht: Dokumente (Alt + 2)',
+        subtitle: 'WYSIWYG-Block-Editor & Gliederung',
+        group: 'Aktionen',
+        icon: <FileText className="h-4 w-4" />,
+        run: () => setViewMode('documents'),
+      },
+      {
+        id: 'act-daily',
+        label: 'Ansicht: Heute / Journal (Alt + 3)',
+        subtitle: 'Tagesnotiz, Kalender & Erinnerungen',
+        group: 'Aktionen',
+        icon: <CalendarDays className="h-4 w-4" />,
+        run: () => setViewMode('daily'),
+      },
+      {
+        id: 'act-db',
+        label: 'Ansicht: Bases / Datenbank (Alt + 4)',
+        subtitle: 'Kanban, Tabelle & Galerie',
+        group: 'Aktionen',
+        icon: <Table2 className="h-4 w-4" />,
+        run: () => setViewMode('database'),
+      },
+      {
+        id: 'act-graph',
+        label: 'Ansicht: Wissensgraph (Alt + 5)',
+        subtitle: 'Interaktive Wikilink- & Tag-Topologie',
+        group: 'Aktionen',
+        icon: <GitBranch className="h-4 w-4" />,
+        run: () => setViewMode('graph'),
+      },
+      {
+        id: 'act-canvas',
+        label: 'Ansicht: Endlos-Canvas (Alt + 6)',
+        subtitle: 'Whiteboard mit Bezier-Verbindungen',
+        group: 'Aktionen',
+        icon: <Waypoints className="h-4 w-4" />,
+        run: () => setViewMode('canvas'),
+      },
+      {
+        id: 'act-mcp',
+        label: 'Zero-Trust MCP & KI-Agenten-Hub öffnen',
+        subtitle: 'Inspector, AI-Firewall & Freigabe-Queue',
+        group: 'Aktionen',
+        icon: <Bot className="h-4 w-4 text-violet-400" />,
+        run: () => setMcpModalOpen(true),
+      },
+      {
+        id: 'act-p2p',
+        label: 'Serverloser P2P-Sync öffnen',
+        subtitle: 'WebRTC QR-Code, Tab-Mesh & .aether Merge',
+        group: 'Aktionen',
+        icon: <Wifi className="h-4 w-4 text-sky-400" />,
+        run: () => setP2pModalOpen(true),
+      },
+      {
+        id: 'act-sec',
+        label: 'Privatsphäre-Zentrum öffnen',
+        subtitle: 'AES-256-GCM, Sicherheitsnummer & Export',
+        group: 'Aktionen',
+        icon: <ShieldCheck className="h-4 w-4 text-emerald-500" />,
+        run: () => setSecurityModalOpen(true),
+      },
+      {
+        id: 'act-trash',
+        label: 'Papierkorb öffnen',
+        subtitle: 'Gelöschte Notizen wiederherstellen oder entfernen',
+        group: 'Aktionen',
+        icon: <Trash2 className="h-4 w-4 text-zinc-400" />,
+        run: () => {
+          setSmartArea('trash');
+          setViewMode('documents');
+        },
+      },
+      {
+        id: 'act-theme',
+        label:
+          theme === 'dark'
+            ? 'Zum hellen Design wechseln'
+            : 'Zum dunklen Design wechseln',
+        subtitle: 'Erscheinungsbild umschalten',
+        group: 'Aktionen',
+        icon: theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />,
+        run: () => toggleTheme(),
+      },
+      {
+        id: 'act-lock',
+        label: 'Tresor sperren (Cmd/Ctrl + L)',
+        subtitle: 'Sofortige lokale Sperre aktivieren',
+        group: 'Aktionen',
+        icon: <Lock className="h-4 w-4 text-amber-500" />,
+        run: () => lockVault(),
+      },
+    ];
+
+    const templateItems: PaletteItem[] = NOTE_TEMPLATES.map((tpl) => ({
+      id: `tpl-${tpl.id}`,
+      label: `Vorlage: ${tpl.name}`,
+      subtitle: tpl.description,
+      group: 'Vorlagen',
+      icon: <Sparkles className="h-4 w-4 text-sky-500" />,
+      run: () => createNoteFromTemplate(tpl.id),
+    }));
+
+    const q = query.trim().toLowerCase();
+    const noteItems: PaletteItem[] = notes
+      .filter((n) => !n.deleted)
+      .filter((n) => {
+        if (!q) return true;
+        const hay = `${n.title} ${n.tags.join(' ')} ${extractPlainTextFromBlocks(n.blocks)}`.toLowerCase();
+        return hay.includes(q);
+      })
+      .map((n) => ({
+        id: n.id,
+        label: n.title,
+        subtitle: `${n.objectType} · ${n.status}${n.aiBlinded ? ' · KI-gesperrt' : ''}`,
+        group: 'Notizen',
+        icon: <FileText className="h-4 w-4 text-zinc-400" />,
+        run: () => openNoteInEditor(n.id),
+      }));
+
+    const filteredTemplates = q
+      ? templateItems.filter(
+          (t) => t.label.toLowerCase().includes(q) || t.subtitle.toLowerCase().includes(q)
+        )
+      : templateItems;
+
+    const filteredActions = q
+      ? actions.filter(
+          (a) => a.label.toLowerCase().includes(q) || a.subtitle.toLowerCase().includes(q)
+        )
+      : actions;
+
+    return [...noteItems.slice(0, 6), ...filteredTemplates, ...filteredActions];
+  }, [
+    notes,
+    query,
+    theme,
+    createNote,
+    createNoteFromTemplate,
+    openNoteInEditor,
+    setViewMode,
+    setSmartArea,
+    toggleTheme,
+    lockVault,
+    setMcpModalOpen,
+    setP2pModalOpen,
+    setSecurityModalOpen,
+  ]);
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setSelectedIdx((i) => (i + 1) % Math.max(1, items.length));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setSelectedIdx((i) => (i - 1 + Math.max(1, items.length)) % Math.max(1, items.length));
+    } else if (e.key === 'Enter' && items[selectedIdx]) {
+      e.preventDefault();
+      items[selectedIdx].run();
+      setCommandPaletteOpen(false);
+    } else if (e.key === 'Escape') {
+      setCommandPaletteOpen(false);
+    }
+  };
+
+  return (
+    <AnimatePresence>
+      {commandPaletteOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/50 px-4 pt-20 backdrop-blur-xs"
+          onClick={() => setCommandPaletteOpen(false)}
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: -12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: -8 }}
+            transition={SPRING_BOUNCY}
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-label="Globale Command Palette"
+            className="w-full max-w-xl"
+          >
+            <GlassSurface strong className="rounded-2xl overflow-hidden shadow-2xl">
+              <div className="flex items-center gap-2.5 border-b border-slate-200/70 dark:border-white/10 px-4 py-3.5">
+                <Search className="h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setSelectedIdx(0);
+                  }}
+                  onKeyDown={handleKeyDown}
+                  placeholder="Notizen durchsuchen oder Aktion starten…"
+                  aria-label="Command Palette Suche"
+                  className="flex-1 bg-transparent text-sm text-slate-900 dark:text-slate-50 placeholder:text-slate-400 focus:outline-none"
+                />
+                <kbd className="rounded-md border border-slate-200 dark:border-white/15 px-1.5 py-0.5 text-[10px] text-slate-400">
+                  ESC
+                </kbd>
+              </div>
+
+              <div className="max-h-80 overflow-y-auto p-2 space-y-1">
+                {items.map((item, idx) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onMouseEnter={() => setSelectedIdx(idx)}
+                    onClick={() => {
+                      item.run();
+                      setCommandPaletteOpen(false);
+                    }}
+                    className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                      idx === selectedIdx
+                        ? 'bg-sky-500/18 text-slate-900 dark:text-white'
+                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <span className="shrink-0 text-slate-500 dark:text-slate-400">{item.icon}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs font-semibold">{item.label}</span>
+                      <span className="block truncate text-[11px] text-slate-400">
+                        {item.subtitle}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-[10px] text-slate-400">{item.group}</span>
+                  </button>
+                ))}
+                {items.length === 0 && (
+                  <div className="p-6 text-center text-xs text-slate-400">
+                    Keine passenden Notizen oder Befehle gefunden.
+                  </div>
+                )}
+              </div>
+            </GlassSurface>
+          </motion.div>
+        </div>
+      )}
+    </AnimatePresence>
+  );
+}
