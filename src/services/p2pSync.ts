@@ -7,10 +7,42 @@ import type {
   VaultSnapshot,
 } from '../types';
 
+import {
+  clampString,
+  isPlainObject,
+  safeJsonParse,
+  sanitizeIncomingSnapshot,
+} from './vaultValidator';
+
 /**
  * Konfliktfreier CRDT-inspirierter Merge, Serverless WebRTC + BroadcastChannel Mesh
  * sowie deterministischer leichtgewichtiger SVG-QR-Matrix-Generator (0 externe Pakete).
  */
+
+function blocksEqual(a: VaultNote['blocks'], b: VaultNote['blocks']): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const ba = a[i];
+    const bb = b[i];
+    if (
+      ba.id !== bb.id ||
+      ba.type !== bb.type ||
+      ba.content !== bb.content ||
+      Boolean(ba.checked) !== Boolean(bb.checked) ||
+      (ba.toggleContent ?? '') !== (bb.toggleContent ?? '') ||
+      Boolean(ba.toggleOpen) !== Boolean(bb.toggleOpen) ||
+      (ba.calloutTone ?? '') !== (bb.calloutTone ?? '') ||
+      (ba.language ?? '') !== (bb.language ?? '') ||
+      (ba.leftColumn ?? '') !== (bb.leftColumn ?? '') ||
+      (ba.rightColumn ?? '') !== (bb.rightColumn ?? '') ||
+      (ba.sketchDataUrl ?? '') !== (bb.sketchDataUrl ?? '') ||
+      JSON.stringify(ba.tableData ?? null) !== JSON.stringify(bb.tableData ?? null)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function mergeVaultSnapshots(
   local: Pick<VaultSnapshot, 'folders' | 'notes' | 'canvasNodes' | 'canvasEdges'>,
@@ -23,10 +55,15 @@ export function mergeVaultSnapshots(
   canvasEdges: CanvasEdge[];
   summary: MergeSummary;
 } {
+  const validatedIncoming = sanitizeIncomingSnapshot(incoming);
+  const safeIncoming = validatedIncoming.ok
+    ? validatedIncoming.snapshot
+    : { folders: [], notes: [], canvasNodes: [], canvasEdges: [] };
+
   // 1. Folders union
   const folderMap = new Map<string, Folder>();
   for (const f of local.folders) folderMap.set(f.id, f);
-  for (const f of incoming.folders) {
+  for (const f of safeIncoming.folders) {
     if (!folderMap.has(f.id)) folderMap.set(f.id, f);
   }
 
@@ -41,7 +78,7 @@ export function mergeVaultSnapshots(
     unchanged: 0,
   };
 
-  for (const remote of incoming.notes) {
+  for (const remote of safeIncoming.notes) {
     const existing = noteMap.get(remote.id);
     if (!existing) {
       noteMap.set(remote.id, remote);
@@ -49,11 +86,14 @@ export function mergeVaultSnapshots(
       continue;
     }
 
+    const equalBlocks = blocksEqual(existing.blocks, remote.blocks);
     const samePayload =
       existing.title === remote.title &&
+      existing.icon === remote.icon &&
+      Boolean(existing.deleted) === Boolean(remote.deleted) &&
       existing.updatedAt === remote.updatedAt &&
       existing.version === remote.version &&
-      JSON.stringify(existing.blocks) === JSON.stringify(remote.blocks);
+      equalBlocks;
 
     if (samePayload) {
       summary.unchanged += 1;
@@ -64,15 +104,16 @@ export function mergeVaultSnapshots(
     if (
       existing.version === remote.version &&
       Math.abs(existing.updatedAt - remote.updatedAt) < 60_000 * 60 &&
-      JSON.stringify(existing.blocks) !== JSON.stringify(remote.blocks)
+      !equalBlocks
     ) {
       const winner = remote.updatedAt >= existing.updatedAt ? remote : existing;
       const loser = winner === remote ? existing : remote;
 
+      const conflictSuffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       const conflictCopy: VaultNote = {
         ...loser,
-        id: `${loser.id}_conflict_${Date.now().toString(36)}`,
-        title: `${loser.title} (Sync-Konflikt ${peerLabel})`,
+        id: `${loser.id}_conflict_${conflictSuffix}`,
+        title: `${loser.title} (Sync-Konflikt ${clampString(peerLabel, 40, 'Peer')})`,
         version: loser.version + 1,
         updatedAt: Date.now(),
       };
@@ -108,11 +149,11 @@ export function mergeVaultSnapshots(
   // 3. Canvas Nodes & Edges union
   const nodeMap = new Map<string, CanvasNode>();
   for (const n of local.canvasNodes) nodeMap.set(n.id, n);
-  for (const n of incoming.canvasNodes) nodeMap.set(n.id, n);
+  for (const n of safeIncoming.canvasNodes) nodeMap.set(n.id, n);
 
   const edgeMap = new Map<string, CanvasEdge>();
   for (const e of local.canvasEdges) edgeMap.set(e.id, e);
-  for (const e of incoming.canvasEdges) edgeMap.set(e.id, e);
+  for (const e of safeIncoming.canvasEdges) edgeMap.set(e.id, e);
 
   return {
     folders: Array.from(folderMap.values()),
@@ -232,8 +273,11 @@ export function encodePairingBundle(bundle: WebRtcPairingBundle): string {
 }
 
 export function decodePairingBundle(code: string): WebRtcPairingBundle | null {
+  if (typeof code !== 'string') return null;
   const cleaned = code.trim();
+  if (cleaned.length === 0 || cleaned.length > 64_000) return null;
   const rawB64 = cleaned.startsWith('AETHER-P2P:') ? cleaned.slice(11) : cleaned;
+  if (!/^[A-Za-z0-9+/=_-]+$/.test(rawB64)) return null;
   try {
     let json: string;
     if (typeof Buffer !== 'undefined') {
@@ -243,9 +287,26 @@ export function decodePairingBundle(code: string): WebRtcPairingBundle | null {
       const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
       json = new TextDecoder().decode(bytes);
     }
-    const parsed = JSON.parse(json) as WebRtcPairingBundle;
-    if (!parsed.type || !parsed.sdp || !parsed.deviceId) return null;
-    return parsed;
+    const parsedRes = safeJsonParse<unknown>(json, 64_000);
+    if (!parsedRes.ok || !isPlainObject(parsedRes.value)) return null;
+    const raw = parsedRes.value;
+    if (raw.type !== 'offer' && raw.type !== 'answer') return null;
+    if (typeof raw.sdp !== 'string' || !raw.sdp.startsWith('v=0') || raw.sdp.length > 32_000) {
+      return null;
+    }
+    const deviceId = clampString(raw.deviceId, 80, '').trim();
+    if (!deviceId) return null;
+    return {
+      type: raw.type,
+      sdp: raw.sdp,
+      deviceId,
+      deviceName: clampString(raw.deviceName, 64, 'Peer-Gerät').trim() || 'Peer-Gerät',
+      safetyNumber: clampString(raw.safetyNumber, 64, ''),
+      createdAt:
+        typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
+          ? raw.createdAt
+          : Date.now(),
+    };
   } catch {
     return null;
   }

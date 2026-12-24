@@ -1,5 +1,11 @@
 export type ThemeMode = 'dark' | 'light';
 
+export type AccentTheme = 'blue' | 'graphite' | 'emerald' | 'amber';
+
+export type EditorFontSize = 'compact' | 'normal' | 'large';
+
+export type EditorWidth = 'focused' | 'wide';
+
 export type ViewMode = 'cards' | 'documents' | 'daily' | 'database' | 'graph' | 'canvas';
 
 export type SmartArea = 'all' | 'today' | 'tasks' | 'pinned' | 'ai-blinded' | 'trash';
@@ -11,6 +17,18 @@ export type NoteStatus = 'Entwurf' | 'Aktiv' | 'Wartend' | 'Erledigt';
 export type NotePriority = 'Niedrig' | 'Mittel' | 'Hoch';
 
 export type CardTint = 'neutral' | 'sky' | 'indigo' | 'emerald' | 'amber' | 'rose' | 'violet';
+
+export interface UserPreferences {
+  accent: AccentTheme;
+  editorFontSize: EditorFontSize;
+  editorWidth: EditorWidth;
+  defaultView: ViewMode;
+  spellCheck: boolean;
+  showWordCount: boolean;
+  reducedMotion: boolean;
+  autoSnapshotMinutes: number; // 1, 2, 5, 10
+  requireMcpTokenForWindowApi: boolean;
+}
 
 export type BlockType =
   | 'paragraph'
@@ -48,7 +66,7 @@ export interface NoteBlock {
   rightColumn?: string;
   /** Inline mini-table */
   tableData?: string[][];
-  /** Embedded HTML5 sketch Data URL */
+  /** Embedded HTML5 sketch Data URL (strictly PNG/JPEG/WEBP base64) */
   sketchDataUrl?: string;
 }
 
@@ -187,7 +205,11 @@ export interface VaultSecurityMeta {
   saltHex?: string;
   verifierCiphertext?: string;
   verifierIv?: string;
-  recoveryWords?: string[];
+  /** Salted SHA-256 hash of recovery phrase — plaintext words are NEVER persisted to storage */
+  recoveryHashHex?: string;
+  recoveryConfiguredAt?: number;
+  failedUnlockAttempts?: number;
+  lockoutUntil?: number;
   cloudCallsCount: number; // Always 0
 }
 

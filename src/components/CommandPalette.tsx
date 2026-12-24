@@ -10,6 +10,7 @@ import {
   Moon,
   Plus,
   Search,
+  Settings,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -46,6 +47,7 @@ export function CommandPalette() {
     createNoteFromTemplate,
     openNoteInEditor,
     lockVault,
+    openSettings,
     setSecurityModalOpen,
     setP2pModalOpen,
     setMcpModalOpen,
@@ -68,7 +70,7 @@ export function CommandPalette() {
         label: 'Neue Notiz erstellen',
         subtitle: 'Öffnet direkt im Block-Editor',
         group: 'Aktionen',
-        icon: <Plus className="h-4 w-4 text-sky-500" />,
+        icon: <Plus className="h-4 w-4 text-[var(--aether-accent)]" />,
         run: () => {
           const n = createNote({ title: 'Neue Notiz' });
           openNoteInEditor(n.id);
@@ -135,8 +137,16 @@ export function CommandPalette() {
         label: 'Serverloser P2P-Sync öffnen',
         subtitle: 'WebRTC QR-Code, Tab-Mesh & .aether Merge',
         group: 'Aktionen',
-        icon: <Wifi className="h-4 w-4 text-sky-400" />,
+        icon: <Wifi className="h-4 w-4 text-[var(--aether-accent)]" />,
         run: () => setP2pModalOpen(true),
+      },
+      {
+        id: 'act-settings',
+        label: 'Einstellungen öffnen (⌘,)',
+        subtitle: 'Darstellung, Editor, Sicherheit, Sync, MCP & Daten',
+        group: 'Aktionen',
+        icon: <Settings className="h-4 w-4 text-zinc-500 dark:text-zinc-300" />,
+        run: () => openSettings('general'),
       },
       {
         id: 'act-sec',
@@ -183,11 +193,16 @@ export function CommandPalette() {
       label: `Vorlage: ${tpl.name}`,
       subtitle: tpl.description,
       group: 'Vorlagen',
-      icon: <Sparkles className="h-4 w-4 text-sky-500" />,
+      icon: tpl.icon ? (
+        <span className="text-sm leading-none">{tpl.icon}</span>
+      ) : (
+        <Sparkles className="h-4 w-4 text-[var(--aether-accent)]" />
+      ),
       run: () => createNoteFromTemplate(tpl.id),
     }));
 
     const q = query.trim().toLowerCase();
+    const rawQuery = query.trim();
     const noteItems: PaletteItem[] = notes
       .filter((n) => !n.deleted)
       .filter((n) => {
@@ -200,7 +215,11 @@ export function CommandPalette() {
         label: n.title,
         subtitle: `${n.objectType} · ${n.status}${n.aiBlinded ? ' · KI-gesperrt' : ''}`,
         group: 'Notizen',
-        icon: <FileText className="h-4 w-4 text-zinc-400" />,
+        icon: n.icon ? (
+          <span className="text-sm leading-none">{n.icon}</span>
+        ) : (
+          <FileText className="h-4 w-4 text-zinc-400" />
+        ),
         run: () => openNoteInEditor(n.id),
       }));
 
@@ -216,7 +235,28 @@ export function CommandPalette() {
         )
       : actions;
 
-    return [...noteItems.slice(0, 6), ...filteredTemplates, ...filteredActions];
+    const exactMatchExists =
+      rawQuery.length > 0 &&
+      notes.some((n) => !n.deleted && n.title.toLowerCase() === q);
+
+    const quickCreateItem: PaletteItem[] =
+      rawQuery.length >= 2 && !exactMatchExists
+        ? [
+            {
+              id: 'quick-create-query',
+              label: `Neue Notiz „${rawQuery}“ erstellen`,
+              subtitle: 'Direkt anlegen und im Editor öffnen',
+              group: 'Aktionen',
+              icon: <Plus className="h-4 w-4 text-[var(--aether-accent)]" />,
+              run: () => {
+                const created = createNote({ title: rawQuery });
+                openNoteInEditor(created.id);
+              },
+            },
+          ]
+        : [];
+
+    return [...noteItems.slice(0, 6), ...quickCreateItem, ...filteredTemplates, ...filteredActions];
   }, [
     notes,
     query,
@@ -228,6 +268,7 @@ export function CommandPalette() {
     setSmartArea,
     toggleTheme,
     lockVault,
+    openSettings,
     setMcpModalOpen,
     setP2pModalOpen,
     setSecurityModalOpen,
@@ -253,7 +294,7 @@ export function CommandPalette() {
     <AnimatePresence>
       {commandPaletteOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/50 px-4 pt-20 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-start justify-center bg-zinc-950/55 px-4 pt-20"
           onClick={() => setCommandPaletteOpen(false)}
         >
           <motion.div
@@ -267,8 +308,8 @@ export function CommandPalette() {
             className="w-full max-w-xl"
           >
             <GlassSurface strong className="rounded-2xl overflow-hidden shadow-2xl">
-              <div className="flex items-center gap-2.5 border-b border-slate-200/70 dark:border-white/10 px-4 py-3.5">
-                <Search className="h-4 w-4 text-slate-400" />
+              <div className="flex items-center gap-2.5 border-b border-zinc-200/70 dark:border-white/10 px-4 py-3.5">
+                <Search className="h-4 w-4 text-zinc-400" />
                 <input
                   type="text"
                   autoFocus
@@ -280,9 +321,9 @@ export function CommandPalette() {
                   onKeyDown={handleKeyDown}
                   placeholder="Notizen durchsuchen oder Aktion starten…"
                   aria-label="Command Palette Suche"
-                  className="flex-1 bg-transparent text-sm text-slate-900 dark:text-slate-50 placeholder:text-slate-400 focus:outline-none"
+                  className="flex-1 bg-transparent text-sm text-zinc-900 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none"
                 />
-                <kbd className="rounded-md border border-slate-200 dark:border-white/15 px-1.5 py-0.5 text-[10px] text-slate-400">
+                <kbd className="rounded-md border border-zinc-200 dark:border-white/15 px-1.5 py-0.5 text-[10px] text-zinc-400">
                   ESC
                 </kbd>
               </div>
@@ -299,22 +340,22 @@ export function CommandPalette() {
                     }}
                     className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
                       idx === selectedIdx
-                        ? 'bg-sky-500/18 text-slate-900 dark:text-white'
-                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-white/[0.06]'
+                        ? 'bg-[var(--aether-accent-soft)] text-zinc-900 dark:text-white'
+                        : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-white/[0.06]'
                     }`}
                   >
-                    <span className="shrink-0 text-slate-500 dark:text-slate-400">{item.icon}</span>
+                    <span className="shrink-0 text-zinc-500 dark:text-zinc-400">{item.icon}</span>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-xs font-semibold">{item.label}</span>
-                      <span className="block truncate text-[11px] text-slate-400">
+                      <span className="block truncate text-[11px] text-zinc-400">
                         {item.subtitle}
                       </span>
                     </span>
-                    <span className="shrink-0 text-[10px] text-slate-400">{item.group}</span>
+                    <span className="shrink-0 text-[10px] text-zinc-400">{item.group}</span>
                   </button>
                 ))}
                 {items.length === 0 && (
-                  <div className="p-6 text-center text-xs text-slate-400">
+                  <div className="p-6 text-center text-xs text-zinc-400">
                     Keine passenden Notizen oder Befehle gefunden.
                   </div>
                 )}

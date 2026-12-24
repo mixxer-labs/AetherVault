@@ -14,6 +14,46 @@ import {
   extractWikilinksFromBlocks,
   noteToMarkdown,
 } from './markdownCodec';
+import { constantTimeEqual } from './cryptoVault';
+import {
+  clampString,
+  isValidIsoDate,
+  MAX_TEXT_LENGTH,
+  MAX_TITLE_LENGTH,
+  sanitizeEnum,
+  sanitizeTagList,
+  VALID_OBJECT_TYPES,
+  VALID_PRIORITIES,
+  VALID_STATUSES,
+} from './vaultValidator';
+
+const ALLOWED_APPEND_BLOCK_TYPES = ['paragraph', 'todo', 'bullet', 'callout', 'h2'] as const;
+
+/**
+ * Sliding-Window Rate Limiter für lokale MCP-Aufrufe (Standard: max. 60 Anfragen / Minute).
+ */
+export class McpRateLimiter {
+  private timestamps: number[] = [];
+
+  constructor(
+    private readonly maxRequests = 60,
+    private readonly windowMs = 60_000
+  ) {}
+
+  allow(now = Date.now()): boolean {
+    const cutoff = now - this.windowMs;
+    this.timestamps = this.timestamps.filter((ts) => ts > cutoff);
+    if (this.timestamps.length >= this.maxRequests) {
+      return false;
+    }
+    this.timestamps.push(now);
+    return true;
+  }
+
+  reset() {
+    this.timestamps = [];
+  }
+}
 
 /**
  * Zero-Trust Model Context Protocol (MCP) JSON-RPC 2.0 Engine
@@ -34,6 +74,7 @@ export interface JsonRpcRequest {
   params?: Record<string, unknown>;
   meta?: {
     client?: string;
+    authorization?: string;
     'Mcp-Method'?: string;
     'Mcp-Name'?: string;
   };
@@ -260,6 +301,12 @@ export interface McpExecutionContext {
   notes: VaultNote[];
   folders: Folder[];
   policy: McpPolicy;
+  /** Sperrt alle MCP-Anfragen sofort, sobald der Tresor gesperrt ist */
+  locked?: boolean;
+  /** Erzwingt konstanten Bearer-Token-Abgleich für externe / window.aetherAPI-Clients */
+  requireBearerAuth?: boolean;
+  /** Optionaler Sliding-Window-Rate-Limiter */
+  rateLimiter?: McpRateLimiter;
   onCreateNote: (input: {
     title: string;
     folderId: string;
@@ -300,9 +347,94 @@ export function executeMcpRequest(
 
   const baseMeta = {
     protocolVersion: MCP_SPEC_VERSION,
-    'Mcp-Method': request.method,
+    'Mcp-Method': typeof request?.method === 'string' ? request.method : 'invalid',
     ...(toolName ? { 'Mcp-Name': toolName } : {}),
   };
+
+  // 0a. JSON-RPC 2.0 Envelope Check
+  if (!request || request.jsonrpc !== '2.0' || typeof request.method !== 'string' || !request.method.trim()) {
+    return {
+      jsonrpc: '2.0',
+      id: request?.id ?? 0,
+      meta: baseMeta,
+      error: {
+        code: -32600,
+        message: 'Ungültige JSON-RPC 2.0 Anfrage.',
+      },
+    };
+  }
+
+  // 0b. Tresor-Sperre: Zero-Trust blockiert sämtliche MCP-Zugriffe im gesperrten Zustand
+  if (ctx.locked) {
+    ctx.onAppendAudit({
+      id: makeId('aud'),
+      timestamp: Date.now(),
+      client,
+      method: request.method,
+      toolName,
+      status: 'blocked',
+      summary: 'MCP-Zugriff blockiert: Tresor ist gesperrt.',
+    });
+    return {
+      jsonrpc: '2.0',
+      id: request.id,
+      meta: baseMeta,
+      error: {
+        code: -32002,
+        message: 'Zero-Trust Firewall: Tresor ist gesperrt. Bitte zuerst lokal entsperren.',
+      },
+    };
+  }
+
+  // 0c. Optionaler Bearer-Token-Abgleich (Konstantzeit)
+  if (ctx.requireBearerAuth) {
+    const authHeader = String(request.meta?.authorization ?? '').trim();
+    const providedToken = authHeader.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : authHeader;
+    if (!providedToken || !constantTimeEqual(providedToken, ctx.policy.bearerToken)) {
+      ctx.onAppendAudit({
+        id: makeId('aud'),
+        timestamp: Date.now(),
+        client,
+        method: request.method,
+        toolName,
+        status: 'blocked',
+        summary: 'MCP-Zugriff blockiert: Ungültiger oder fehlender Bearer-Token.',
+      });
+      return {
+        jsonrpc: '2.0',
+        id: request.id,
+        meta: baseMeta,
+        error: {
+          code: -32001,
+          message: 'Authentifizierung fehlgeschlagen: Gültiger Bearer-Token erforderlich.',
+        },
+      };
+    }
+  }
+
+  // 0d. Rate-Limiting gegen fehlerhafte oder übergriffige Agenten-Schleifen
+  if (ctx.rateLimiter && !ctx.rateLimiter.allow()) {
+    ctx.onAppendAudit({
+      id: makeId('aud'),
+      timestamp: Date.now(),
+      client,
+      method: request.method,
+      toolName,
+      status: 'blocked',
+      summary: 'MCP-Zugriff gedrosselt: Rate-Limit überschritten.',
+    });
+    return {
+      jsonrpc: '2.0',
+      id: request.id,
+      meta: baseMeta,
+      error: {
+        code: -32005,
+        message: 'Rate-Limit überschritten (max. 60 Anfragen pro Minute).',
+      },
+    };
+  }
 
   // Master-Schalter: Komplett aus
   if (ctx.policy.level === 'disabled') {
@@ -969,6 +1101,26 @@ export function executeMcpRequest(
         };
       }
 
+      // Strenge Parameter-Validierung für alle Schreib-Tools
+      const paramError = validateWriteToolParams(name, args);
+      if (paramError) {
+        ctx.onAppendAudit({
+          id: makeId('aud'),
+          timestamp: Date.now(),
+          client,
+          method: 'tools/call',
+          toolName: name,
+          status: 'error',
+          summary: `Ungültige Parameter für „${name}“: ${paramError}`,
+        });
+        return {
+          jsonrpc: '2.0',
+          id: request.id,
+          meta: baseMeta,
+          error: { code: -32602, message: paramError },
+        };
+      }
+
       // Check AI-Blinded guard for existing target note
       if (name === 'note_append_block' || name === 'note_update_properties') {
         const targetId = String(args.noteId ?? '');
@@ -1138,6 +1290,62 @@ function buildApprovalItem(
   };
 }
 
+function validateWriteToolParams(
+  toolName: 'note_create' | 'note_append_block' | 'note_update_properties',
+  args: Record<string, unknown>
+): string | null {
+  if (toolName === 'note_create') {
+    const title = typeof args.title === 'string' ? args.title.trim() : '';
+    if (!title || title.length > MAX_TITLE_LENGTH) {
+      return `Titel ist erforderlich (1–${MAX_TITLE_LENGTH} Zeichen).`;
+    }
+    if (
+      args.objectType !== undefined &&
+      !(VALID_OBJECT_TYPES as readonly string[]).includes(String(args.objectType))
+    ) {
+      return `Ungültiger Objekttyp: „${String(args.objectType)}“.`;
+    }
+    if (args.content !== undefined && typeof args.content !== 'string') {
+      return 'Inhalt muss ein Text sein.';
+    }
+    return null;
+  }
+
+  if (typeof args.noteId !== 'string' || !args.noteId.trim()) {
+    return 'Parameter „noteId“ ist erforderlich.';
+  }
+
+  if (toolName === 'note_append_block') {
+    if (typeof args.content !== 'string' || !args.content.trim()) {
+      return 'Parameter „content“ darf nicht leer sein.';
+    }
+    if (
+      args.blockType !== undefined &&
+      !(ALLOWED_APPEND_BLOCK_TYPES as readonly string[]).includes(String(args.blockType))
+    ) {
+      return `Nicht unterstützter Block-Typ: „${String(args.blockType)}“.`;
+    }
+    return null;
+  }
+
+  if (
+    args.status !== undefined &&
+    !(VALID_STATUSES as readonly string[]).includes(String(args.status))
+  ) {
+    return `Ungültiger Status: „${String(args.status)}“.`;
+  }
+  if (
+    args.priority !== undefined &&
+    !(VALID_PRIORITIES as readonly string[]).includes(String(args.priority))
+  ) {
+    return `Ungültige Priorität: „${String(args.priority)}“.`;
+  }
+  if (args.dueDate !== undefined && !isValidIsoDate(args.dueDate)) {
+    return 'Fälligkeitsdatum muss das Format YYYY-MM-DD besitzen.';
+  }
+  return null;
+}
+
 export function applyWriteToolDirectly(
   toolName: 'note_create' | 'note_append_block' | 'note_update_properties',
   args: Record<string, unknown>,
@@ -1145,18 +1353,16 @@ export function applyWriteToolDirectly(
   visibleNotes: VaultNote[]
 ): { note: VaultNote; versionId: string } | null {
   if (toolName === 'note_create') {
-    const folderName = String(args.folder ?? 'Projekte').toLowerCase();
+    const folderName = clampString(args.folder, 80, 'Projekte').toLowerCase();
     const folder =
       ctx.folders.find((f) => f.name.toLowerCase() === folderName) ?? ctx.folders[0];
-    const content = String(args.content ?? '');
-    const tags = Array.isArray(args.tags)
-      ? args.tags.map((t) => String(t).replace(/^#/, ''))
-      : ['ki-agent'];
+    const content = clampString(args.content, MAX_TEXT_LENGTH, '');
+    const tags = Array.isArray(args.tags) ? sanitizeTagList(args.tags) : ['ki-agent'];
 
     return ctx.onCreateNote({
-      title: String(args.title ?? 'Neue Agenten-Notiz'),
+      title: clampString(args.title, MAX_TITLE_LENGTH, 'Neue Agenten-Notiz').trim() || 'Neue Agenten-Notiz',
       folderId: folder?.id ?? 'folder-projekte',
-      objectType: (String(args.objectType ?? 'Notiz') as ObjectType) || 'Notiz',
+      objectType: sanitizeEnum<ObjectType>(args.objectType, VALID_OBJECT_TYPES, 'Notiz'),
       tags,
       blocks: [
         {
@@ -1168,30 +1374,34 @@ export function applyWriteToolDirectly(
     });
   }
 
-  const targetId = String(args.noteId ?? '');
+  const targetId = clampString(args.noteId, 160, '');
   const target = visibleNotes.find(
     (n) => n.id === targetId || n.title.toLowerCase() === targetId.toLowerCase()
   );
   if (!target) return null;
 
   if (toolName === 'note_append_block') {
-    const blockType = (String(args.blockType ?? 'paragraph') as NoteBlock['type']) || 'paragraph';
+    const blockType = sanitizeEnum(
+      args.blockType,
+      ALLOWED_APPEND_BLOCK_TYPES,
+      'paragraph'
+    ) as NoteBlock['type'];
     return ctx.onAppendBlock(target.id, {
       id: makeId('blk'),
       type: blockType,
-      content: String(args.content ?? ''),
+      content: clampString(args.content, MAX_TEXT_LENGTH, ''),
       checked: blockType === 'todo' ? false : undefined,
       calloutTone: blockType === 'callout' ? 'info' : undefined,
     });
   }
 
   return ctx.onUpdateProperties(target.id, {
-    status: args.status ? (String(args.status) as NoteStatus) : undefined,
-    priority: args.priority ? (String(args.priority) as NotePriority) : undefined,
-    tags: Array.isArray(args.tags)
-      ? args.tags.map((t) => String(t).replace(/^#/, ''))
+    status: args.status ? sanitizeEnum<NoteStatus>(args.status, VALID_STATUSES, target.status) : undefined,
+    priority: args.priority
+      ? sanitizeEnum<NotePriority>(args.priority, VALID_PRIORITIES, target.priority)
       : undefined,
-    dueDate: args.dueDate ? String(args.dueDate) : undefined,
+    tags: Array.isArray(args.tags) ? sanitizeTagList(args.tags) : undefined,
+    dueDate: isValidIsoDate(args.dueDate) ? args.dueDate : undefined,
   });
 }
 

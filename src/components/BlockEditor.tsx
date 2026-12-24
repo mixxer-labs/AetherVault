@@ -6,6 +6,7 @@ import {
   ArrowUp,
   Bell,
   Bold,
+  BookOpen,
   Check,
   CheckCircle2,
   CheckSquare,
@@ -21,6 +22,7 @@ import {
   Eraser,
   Eye,
   EyeOff,
+  FileText,
   Heading1,
   Heading2,
   Heading3,
@@ -35,10 +37,13 @@ import {
   Minimize2,
   Minus,
   MoreHorizontal,
+  PenLine,
   PenTool,
   Pin,
   Plus,
+  Printer,
   Quote,
+  Redo2,
   ShieldAlert,
   SlidersHorizontal,
   SmilePlus,
@@ -46,6 +51,7 @@ import {
   Table2,
   Trash2,
   Type,
+  Undo2,
   X,
 } from 'lucide-react';
 import type {
@@ -66,6 +72,18 @@ import {
 } from '../services/markdownCodec';
 import { computeNoteMetrics } from '../utils/noteStats';
 import { SPRING_BOUNCY, SPRING_FLUID, SPRING_SNAPPY } from '../utils/motion';
+import {
+  canRedo,
+  canUndo,
+  createHistoryStack,
+  pushHistory,
+  redoHistory,
+  toggleInlineDelimiter,
+  undoHistory,
+  type HistoryStack,
+} from '../utils/undoStack';
+import { isSafeSketchDataUrl } from '../services/vaultValidator';
+import { renderFormattedInline } from '../utils/inlineFormat';
 import { GlassSurface } from './GlassSurface';
 
 interface SlashItem {
@@ -362,9 +380,11 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
     findOrCreateNoteByTitle,
     focusMode,
     setFocusMode,
+    preferences,
     pushToast,
   } = useVault();
 
+  const [readMode, setReadMode] = useState(false);
   const [propsOpen, setPropsOpen] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [backlinksOpen, setBacklinksOpen] = useState(false);
@@ -378,6 +398,10 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
     end: number;
   } | null>(null);
   const [newTagInput, setNewTagInput] = useState('');
+  const [blockHistory, setBlockHistory] = useState<HistoryStack<NoteBlock[]>>(() =>
+    createHistoryStack(note.blocks)
+  );
+  const lastHistoryPushRef = useRef<number>(0);
 
   const metrics = useMemo(() => computeNoteMetrics(note.blocks), [note.blocks]);
   const folderName = folders.find((f) => f.id === note.folderId)?.name ?? 'Alltag';
@@ -396,40 +420,36 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
     }
   };
 
-  const applyInlineFormat = (prefix: string, suffix: string) => {
-    if (!selectionFmt) return;
-    const targetBlock = note.blocks.find((b) => b.id === selectionFmt.blockId);
+  const applyInlineFormat = (
+    prefix: string,
+    suffix: string,
+    explicitRange?: { blockId: string; start: number; end: number }
+  ) => {
+    const targetRange = explicitRange ?? selectionFmt;
+    if (!targetRange) return;
+    const targetBlock = note.blocks.find((b) => b.id === targetRange.blockId);
     if (!targetBlock) return;
-    const { start, end } = selectionFmt;
-    const selected = targetBlock.content.slice(start, end);
-    if (!selected) return;
+    const result = toggleInlineDelimiter(
+      targetBlock.content,
+      targetRange.start,
+      targetRange.end,
+      prefix,
+      suffix
+    );
+    if (!result) return;
 
-    const alreadyWrapped =
-      selected.startsWith(prefix) &&
-      selected.endsWith(suffix) &&
-      selected.length >= prefix.length + suffix.length;
-
-    const replacement = alreadyWrapped
-      ? selected.slice(prefix.length, selected.length - suffix.length)
-      : `${prefix}${selected}${suffix}`;
-
-    const nextContent =
-      targetBlock.content.slice(0, start) + replacement + targetBlock.content.slice(end);
-
-    updateNote(note.id, {
-      blocks: note.blocks.map((b) =>
-        b.id === targetBlock.id ? { ...b, content: nextContent } : b
-      ),
-    });
+    const nextBlocks = note.blocks.map((b) =>
+      b.id === targetBlock.id ? { ...b, content: result.content } : b
+    );
+    setBlockHistory((prev) => pushHistory(prev, nextBlocks));
+    updateNote(note.id, { blocks: nextBlocks });
 
     const el = inputRefs.current[targetBlock.id];
-    const nextStart = start;
-    const nextEnd = start + replacement.length;
     setSelectionFmt(null);
     requestAnimationFrame(() => {
       if (el) {
         el.focus();
-        el.setSelectionRange(nextStart, nextEnd);
+        el.setSelectionRange(result.selectionStart, result.selectionEnd);
       }
     });
   };
@@ -439,6 +459,21 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
     navigator.clipboard?.writeText(md).catch(() => {});
     pushToast('Als Markdown kopiert', note.title, 'success');
     setMoreMenuOpen(false);
+  };
+
+  const handleCopyPlainText = () => {
+    const plain = `${note.title}\n\n${extractPlainTextFromBlocks(note.blocks)}`;
+    navigator.clipboard?.writeText(plain).catch(() => {});
+    pushToast('Als reinen Text kopiert', note.title, 'success');
+    setMoreMenuOpen(false);
+  };
+
+  const handlePrintNote = () => {
+    setMoreMenuOpen(false);
+    setReadMode(true);
+    requestAnimationFrame(() => {
+      window.print();
+    });
   };
 
   const handleDownloadMarkdown = () => {
@@ -477,12 +512,66 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
     setSelectionFmt(null);
     setSlashState(null);
     setWikiState(null);
+    setBlockHistory(createHistoryStack(note.blocks));
+    lastHistoryPushRef.current = 0;
   }, [note.id]);
 
-  const setBlocks = (updater: (blocks: NoteBlock[]) => NoteBlock[]) => {
+  const setBlocks = (
+    updater: (blocks: NoteBlock[]) => NoteBlock[],
+    options?: { coalesceTyping?: boolean }
+  ) => {
     const next = updater(note.blocks);
+    const now = Date.now();
+    setBlockHistory((prev) => {
+      if (options?.coalesceTyping && now - lastHistoryPushRef.current < 900 && prev.past.length > 0) {
+        return { ...prev, present: next, future: [] };
+      }
+      lastHistoryPushRef.current = now;
+      return pushHistory(prev, next);
+    });
     updateNote(note.id, { blocks: next });
   };
+
+  const handleUndo = () => {
+    if (!canUndo(blockHistory)) return;
+    const nextStack = undoHistory(blockHistory);
+    setBlockHistory(nextStack);
+    updateNote(note.id, { blocks: nextStack.present });
+  };
+
+  const handleRedo = () => {
+    if (!canRedo(blockHistory)) return;
+    const nextStack = redoHistory(blockHistory);
+    setBlockHistory(nextStack);
+    updateNote(note.id, { blocks: nextStack.present });
+  };
+
+  // Note-scoped Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z undo/redo shortcuts
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod || e.key.toLowerCase() !== 'z') return;
+      const target = e.target as HTMLElement | null;
+      const isTextInput =
+        target instanceof HTMLTextAreaElement ||
+        (target instanceof HTMLInputElement && target.type === 'text');
+      // Only intercept when we have structural history and user isn't inside an unrelated modal input
+      if (target?.closest('[role="dialog"]')) return;
+      if (e.shiftKey) {
+        if (canRedo(blockHistory)) {
+          e.preventDefault();
+          handleRedo();
+        }
+      } else if (!isTextInput || canUndo(blockHistory)) {
+        if (canUndo(blockHistory)) {
+          e.preventDefault();
+          handleUndo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [blockHistory, note.id]);
 
   const focusBlock = (id: string) => {
     setActiveBlockId(id);
@@ -494,8 +583,30 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
     });
   };
 
-  const updateBlock = (id: string, patch: Partial<NoteBlock>) => {
-    setBlocks((prev) => prev.map((b) => (b.id === id ? { ...b, ...patch } : b)));
+  const updateBlock = (
+    id: string,
+    patch: Partial<NoteBlock>,
+    options?: { coalesceTyping?: boolean }
+  ) => {
+    setBlocks((prev) => prev.map((b) => (b.id === id ? { ...b, ...patch } : b)), options);
+  };
+
+  const duplicateBlock = (id: string) => {
+    const source = note.blocks.find((b) => b.id === id);
+    if (!source) return;
+    const copy: NoteBlock = {
+      ...source,
+      id: `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      tableData: source.tableData ? source.tableData.map((r) => [...r]) : undefined,
+    };
+    setBlocks((prev) => {
+      const idx = prev.findIndex((b) => b.id === id);
+      if (idx === -1) return [...prev, copy];
+      const next = [...prev];
+      next.splice(idx + 1, 0, copy);
+      return next;
+    });
+    focusBlock(copy.id);
   };
 
   const insertBlockAfter = (afterId: string | null, type: BlockType = 'paragraph') => {
@@ -635,7 +746,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
       }
     }
 
-    updateBlock(block.id, { content: value });
+    updateBlock(block.id, { content: value }, { coalesceTyping: true });
 
     // Trigger `/` Slash menu
     if (value.startsWith('/')) {
@@ -728,6 +839,20 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
       }
     }
 
+    // Native Cmd/Ctrl + B / I / E inline formatting shortcuts
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && !e.altKey && block.type !== 'code') {
+      const lower = e.key.toLowerCase();
+      const start = e.currentTarget.selectionStart ?? 0;
+      const end = e.currentTarget.selectionEnd ?? 0;
+      if (end > start && (lower === 'b' || lower === 'i' || lower === 'e')) {
+        e.preventDefault();
+        const delim = lower === 'b' ? '**' : lower === 'i' ? '*' : '`';
+        applyInlineFormat(delim, delim, { blockId: block.id, start, end });
+        return;
+      }
+    }
+
     // Standard Enter -> create next block (keep todo/bullet/numbered continuation)
     if (e.key === 'Enter' && !e.shiftKey && block.type !== 'code') {
       e.preventDefault();
@@ -814,9 +939,15 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
   return (
     <div className="flex h-full min-h-0 flex-1 gap-4">
       {/* Main Distraction-Free Paper Writing Surface */}
-      <div className="flex min-w-0 flex-1 flex-col rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--aether-editor-bg)] overflow-hidden">
+      <div
+        data-print-paper="true"
+        className="flex min-w-0 flex-1 flex-col rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--aether-editor-bg)] overflow-hidden"
+      >
         {/* Quiet Top Editor Action Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200/70 dark:border-white/[0.06] px-4 py-2 text-xs">
+        <div
+          data-no-print="true"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200/70 dark:border-white/[0.06] px-4 py-2 text-xs"
+        >
           <div className="flex items-center gap-1.5 text-zinc-500 dark:text-zinc-400">
             <span>{folders.find((f) => f.id === note.folderId)?.name ?? 'Alltag'}</span>
             {!compactHeader && (
@@ -837,6 +968,57 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
           </div>
 
           <div className="flex items-center gap-0.5">
+            {(canUndo(blockHistory) || canRedo(blockHistory)) && !readMode && (
+              <div className="mr-1 flex items-center gap-0.5 border-r border-zinc-200/70 dark:border-white/[0.08] pr-1.5">
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={!canUndo(blockHistory)}
+                  aria-label="Rückgängig (Cmd/Ctrl + Z)"
+                  title="Rückgängig (⌘Z)"
+                  className="rounded-lg p-1.5 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-30 transition-colors"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRedo}
+                  disabled={!canRedo(blockHistory)}
+                  aria-label="Wiederholen (Cmd/Ctrl + Shift + Z)"
+                  title="Wiederholen (⌘⇧Z)"
+                  className="rounded-lg p-1.5 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-30 transition-colors"
+                >
+                  <Redo2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            <motion.button
+              whileTap={{ scale: 0.96 }}
+              transition={SPRING_SNAPPY}
+              type="button"
+              data-testid="toggle-read-mode"
+              onClick={() => {
+                setReadMode((v) => !v);
+                setSelectionFmt(null);
+                setSlashState(null);
+                setWikiState(null);
+              }}
+              aria-pressed={readMode}
+              aria-label={readMode ? 'In Schreibmodus wechseln' : 'In Lesemodus wechseln'}
+              title={readMode ? 'Schreiben' : 'Lesen (formatierte Ansicht)'}
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 transition-colors ${
+                readMode
+                  ? 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent)] font-medium'
+                  : 'text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] hover:text-zinc-800 dark:hover:text-zinc-200'
+              }`}
+            >
+              {readMode ? <PenLine className="h-3.5 w-3.5" /> : <BookOpen className="h-3.5 w-3.5" />}
+              {!compactHeader && (
+                <span className="hidden sm:inline">{readMode ? 'Schreiben' : 'Lesen'}</span>
+              )}
+            </motion.button>
+
             <motion.button
               whileTap={{ scale: 0.96 }}
               transition={SPRING_SNAPPY}
@@ -845,7 +1027,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
               aria-label={note.pinned ? 'Notiz lösen' : 'Notiz anpinnen'}
               className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 transition-colors ${
                 note.pinned
-                  ? 'bg-sky-500/12 text-sky-600 dark:text-sky-400'
+                  ? 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent)]'
                   : 'text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] hover:text-zinc-800 dark:hover:text-zinc-200'
               }`}
             >
@@ -968,11 +1150,27 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                         </button>
                         <button
                           type="button"
+                          onClick={handleCopyPlainText}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
+                        >
+                          <FileText className="h-3.5 w-3.5 text-zinc-400" />
+                          Als reinen Text kopieren
+                        </button>
+                        <button
+                          type="button"
                           onClick={handleDownloadMarkdown}
                           className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
                         >
                           <Download className="h-3.5 w-3.5 text-zinc-400" />
                           Als .md herunterladen
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handlePrintNote}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
+                        >
+                          <Printer className="h-3.5 w-3.5 text-zinc-400" />
+                          Drucken / als PDF
                         </button>
                         <button
                           type="button"
@@ -1012,7 +1210,10 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
             compactHeader ? 'px-4 py-5 pb-20' : 'px-6 py-8 sm:px-10 md:px-14'
           }`}
         >
-          <div className="mx-auto max-w-2xl">
+          <div
+            className="mx-auto w-full transition-[max-width] duration-200"
+            style={{ maxWidth: 'var(--aether-editor-max-width)' }}
+          >
             {/* Notion-style Title Row with Optional Page Icon (auto-wrapping on Mobile) */}
             <div className="relative flex items-start gap-2.5">
               {note.icon && (
@@ -1127,7 +1328,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                   timeStyle: 'short',
                 })}
               </span>
-              {metrics.wordCount > 0 && (
+              {preferences.showWordCount && metrics.wordCount > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span>
@@ -1338,7 +1539,271 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
               )}
             </AnimatePresence>
 
-            {/* Structured Blocks List (Calm Digital Paper, Zero Permanent Toolbar Clutter) */}
+            {/* Rich Reading Mode (XSS-safe formatted text + clickable [[Wikilinks]]) */}
+            {readMode ? (
+              <div
+                data-testid="editor-reading-view"
+                className="mt-6 space-y-3.5 pb-8 text-[length:var(--aether-editor-font-size)] leading-relaxed text-[var(--aether-ink)]"
+              >
+                {(() => {
+                  let readNumbered = 0;
+                  const openWikiTarget = (targetTitle: string) => {
+                    const dest = findOrCreateNoteByTitle(targetTitle);
+                    openNoteInEditor(dest.id);
+                  };
+
+                  return note.blocks.map((block) => {
+                    if (block.type === 'numbered') {
+                      readNumbered += 1;
+                    } else {
+                      readNumbered = 0;
+                    }
+
+                    if (block.type === 'divider') {
+                      return (
+                        <hr
+                          key={block.id}
+                          className="my-4 border-zinc-200/80 dark:border-white/[0.08]"
+                        />
+                      );
+                    }
+                    if (block.type === 'h1') {
+                      return (
+                        <h1 key={block.id} className="pt-3 text-2xl font-semibold tracking-tight">
+                          {renderFormattedInline(block.content, openWikiTarget)}
+                        </h1>
+                      );
+                    }
+                    if (block.type === 'h2') {
+                      return (
+                        <h2 key={block.id} className="pt-2 text-xl font-semibold tracking-tight">
+                          {renderFormattedInline(block.content, openWikiTarget)}
+                        </h2>
+                      );
+                    }
+                    if (block.type === 'h3') {
+                      return (
+                        <h3 key={block.id} className="pt-1 text-base font-semibold tracking-tight">
+                          {renderFormattedInline(block.content, openWikiTarget)}
+                        </h3>
+                      );
+                    }
+                    if (block.type === 'todo') {
+                      return (
+                        <div key={block.id} className="flex items-start gap-2.5 py-0.5">
+                          <motion.button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={Boolean(block.checked)}
+                            aria-label={`Aufgabe "${block.content || 'Aufgabe'}" abhaken`}
+                            whileTap={{ scale: 0.85 }}
+                            transition={SPRING_BOUNCY}
+                            onClick={() => updateBlock(block.id, { checked: !block.checked })}
+                            className={`mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                              block.checked
+                                ? 'border-[var(--aether-accent)] bg-[var(--aether-accent)] text-[var(--aether-accent-contrast)]'
+                                : 'border-zinc-300 dark:border-zinc-600 bg-white dark:bg-zinc-900'
+                            }`}
+                          >
+                            {block.checked && <Check className="h-3.5 w-3.5 stroke-[3]" />}
+                          </motion.button>
+                          <div
+                            className={`flex-1 ${
+                              block.checked ? 'line-through text-zinc-400 dark:text-zinc-500' : ''
+                            }`}
+                          >
+                            {renderFormattedInline(block.content, openWikiTarget)}
+                          </div>
+                        </div>
+                      );
+                    }
+                    if (block.type === 'bullet' || block.type === 'numbered') {
+                      return (
+                        <div key={block.id} className="flex items-start gap-2.5">
+                          <span className="mt-0.5 w-5 shrink-0 text-center text-xs font-medium text-zinc-400 tabular-nums">
+                            {block.type === 'bullet' ? '•' : `${readNumbered}.`}
+                          </span>
+                          <div className="flex-1">
+                            {renderFormattedInline(block.content, openWikiTarget)}
+                          </div>
+                        </div>
+                      );
+                    }
+                    if (block.type === 'quote') {
+                      return (
+                        <blockquote
+                          key={block.id}
+                          className="rounded-xl border border-zinc-200/80 dark:border-white/10 bg-zinc-100/60 dark:bg-white/[0.03] px-4 py-3 italic text-zinc-700 dark:text-zinc-200"
+                        >
+                          {renderFormattedInline(block.content, openWikiTarget)}
+                        </blockquote>
+                      );
+                    }
+                    if (block.type === 'callout') {
+                      return (
+                        <div
+                          key={block.id}
+                          className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-sm ${
+                            block.calloutTone === 'warning'
+                              ? 'border-amber-500/30 bg-amber-500/[0.08]'
+                              : block.calloutTone === 'idea'
+                                ? 'border-violet-500/30 bg-violet-500/[0.08]'
+                                : block.calloutTone === 'success'
+                                  ? 'border-emerald-500/30 bg-emerald-500/[0.08]'
+                                  : 'border-sky-500/30 bg-sky-500/[0.08]'
+                          }`}
+                        >
+                          <div className="mt-0.5 shrink-0">
+                            {block.calloutTone === 'warning' ? (
+                              <AlertTriangle className="h-4 w-4 text-amber-500" />
+                            ) : block.calloutTone === 'idea' ? (
+                              <Lightbulb className="h-4 w-4 text-violet-400" />
+                            ) : block.calloutTone === 'success' ? (
+                              <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                            ) : (
+                              <Info className="h-4 w-4 text-sky-500" />
+                            )}
+                          </div>
+                          <div className="flex-1">
+                            {renderFormattedInline(block.content, openWikiTarget)}
+                          </div>
+                        </div>
+                      );
+                    }
+                    if (block.type === 'toggle') {
+                      return (
+                        <div
+                          key={block.id}
+                          className="rounded-xl border border-zinc-200/80 dark:border-white/10 bg-zinc-50/70 dark:bg-white/[0.02] p-3"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => updateBlock(block.id, { toggleOpen: !block.toggleOpen })}
+                            aria-expanded={Boolean(block.toggleOpen)}
+                            className="flex w-full items-center gap-2 text-left text-sm font-medium"
+                          >
+                            {block.toggleOpen ? (
+                              <ChevronDown className="h-4 w-4 text-zinc-400" />
+                            ) : (
+                              <ChevronRight className="h-4 w-4 text-zinc-400" />
+                            )}
+                            <span>{renderFormattedInline(block.content, openWikiTarget)}</span>
+                          </button>
+                          {block.toggleOpen && block.toggleContent && (
+                            <div className="mt-2 whitespace-pre-wrap pl-6 text-sm text-zinc-600 dark:text-zinc-300">
+                              {renderFormattedInline(block.toggleContent, openWikiTarget)}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+                    if (block.type === 'code') {
+                      return (
+                        <div
+                          key={block.id}
+                          className="overflow-hidden rounded-xl border border-zinc-200/80 dark:border-white/10 bg-zinc-900 text-zinc-100"
+                        >
+                          <div className="flex items-center justify-between border-b border-white/10 px-3 py-1.5 text-xs text-zinc-400">
+                            <span className="font-mono">{block.language ?? 'code'}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(block.content).catch(() => {});
+                                pushToast('Code kopiert', 'In die Zwischenablage kopiert.', 'success');
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-zinc-300 hover:bg-white/10"
+                            >
+                              <Copy className="h-3 w-3" />
+                              Kopieren
+                            </button>
+                          </div>
+                          <pre className="overflow-x-auto p-3.5 font-mono text-xs leading-relaxed">
+                            <code>{block.content}</code>
+                          </pre>
+                        </div>
+                      );
+                    }
+                    if (block.type === 'columns') {
+                      return (
+                        <div key={block.id} className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                          <div className="whitespace-pre-wrap rounded-xl border border-zinc-200/80 dark:border-white/10 bg-zinc-50/70 dark:bg-white/[0.02] p-3.5 text-sm">
+                            {renderFormattedInline(block.leftColumn ?? '', openWikiTarget)}
+                          </div>
+                          <div className="whitespace-pre-wrap rounded-xl border border-zinc-200/80 dark:border-white/10 bg-zinc-50/70 dark:bg-white/[0.02] p-3.5 text-sm">
+                            {renderFormattedInline(block.rightColumn ?? '', openWikiTarget)}
+                          </div>
+                        </div>
+                      );
+                    }
+                    if (block.type === 'table' && block.tableData) {
+                      return (
+                        <div
+                          key={block.id}
+                          className="overflow-x-auto rounded-xl border border-zinc-200/80 dark:border-white/10 bg-white/60 dark:bg-white/[0.02]"
+                        >
+                          <table className="w-full border-collapse text-xs">
+                            <tbody>
+                              {block.tableData.map((row, rIdx) => (
+                                <tr
+                                  key={rIdx}
+                                  className={
+                                    rIdx === 0
+                                      ? 'bg-zinc-100/80 dark:bg-white/[0.05] font-semibold'
+                                      : 'border-t border-zinc-200/70 dark:border-white/[0.07]'
+                                  }
+                                >
+                                  {row.map((cell, cIdx) => (
+                                    <td
+                                      key={cIdx}
+                                      className="border-r last:border-r-0 border-zinc-200/70 dark:border-white/[0.07] px-3 py-2"
+                                    >
+                                      {renderFormattedInline(cell, openWikiTarget)}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      );
+                    }
+                    if (block.type === 'sketch') {
+                      return block.sketchDataUrl && isSafeSketchDataUrl(block.sketchDataUrl) ? (
+                        <div
+                          key={block.id}
+                          className="overflow-hidden rounded-xl border border-zinc-200/80 dark:border-white/10 bg-white/80 dark:bg-zinc-950/60 p-2"
+                        >
+                          <img
+                            src={block.sketchDataUrl}
+                            alt="Gespeicherte Skizze"
+                            className="h-auto w-full rounded-lg"
+                          />
+                        </div>
+                      ) : null;
+                    }
+                    if (!block.content.trim()) {
+                      return <div key={block.id} className="h-2" />;
+                    }
+                    return (
+                      <p key={block.id} className="whitespace-pre-wrap">
+                        {renderFormattedInline(block.content, openWikiTarget)}
+                      </p>
+                    );
+                  });
+                })()}
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setReadMode(false)}
+                    className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--aether-accent)] hover:bg-[var(--aether-accent-soft)] transition-colors"
+                  >
+                    <PenLine className="h-3.5 w-3.5" />
+                    In Schreibmodus wechseln
+                  </button>
+                </div>
+              </div>
+            ) : (
+            /* Structured Blocks List (Calm Digital Paper, Zero Permanent Toolbar Clutter) */
             <div className="mt-6 space-y-2 pb-6">
               {note.blocks.map((block, index) => {
                 if (block.type === 'numbered') {
@@ -1467,6 +1932,18 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                       </button>
                       <button
                         type="button"
+                        aria-label="Block duplizieren"
+                        title="Block duplizieren"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          duplicateBlock(block.id);
+                        }}
+                        className="rounded p-1 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100"
+                      >
+                        <CopyPlus className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
                         aria-label="Block entfernen"
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1519,6 +1996,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                           inputRefs.current[block.id] = el;
                         }}
                         value={block.content}
+                        spellCheck={preferences.spellCheck}
                         onFocus={() => setActiveBlockId(block.id)}
                         onSelect={(e) => handleTextSelect(block.id, e)}
                         onBlur={() =>
@@ -1527,7 +2005,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                         onChange={(e) => handleTextChange(block, e.target.value)}
                         onKeyDown={(e) => handleBlockKeyDown(e, block, index)}
                         placeholder="Tippe „/“ für Blöcke oder „[[“ für Wikilinks…"
-                        className="w-full bg-transparent px-2 py-1 text-[15px] leading-relaxed text-zinc-800 dark:text-zinc-200 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
+                        className="w-full bg-transparent px-2 py-1 text-[length:var(--aether-editor-font-size)] leading-relaxed text-zinc-800 dark:text-zinc-200 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
                       />
                     )}
 
@@ -1545,7 +2023,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                           onClick={() => updateBlock(block.id, { checked: !block.checked })}
                           className={`mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
                             block.checked
-                              ? 'border-sky-500 bg-sky-500 text-white'
+                              ? 'border-[var(--aether-accent)] bg-[var(--aether-accent)] text-[var(--aether-accent-contrast)]'
                               : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
                           }`}
                         >
@@ -1556,6 +2034,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                             inputRefs.current[block.id] = el;
                           }}
                           value={block.content}
+                          spellCheck={preferences.spellCheck}
                           onFocus={() => setActiveBlockId(block.id)}
                           onSelect={(e) => handleTextSelect(block.id, e)}
                           onBlur={() =>
@@ -1564,7 +2043,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                           onChange={(e) => handleTextChange(block, e.target.value)}
                           onKeyDown={(e) => handleBlockKeyDown(e, block, index)}
                           placeholder="Aufgabe eingeben…"
-                          className={`flex-1 bg-transparent py-0.5 text-[15px] leading-relaxed focus:outline-none transition-opacity ${
+                          className={`flex-1 bg-transparent py-0.5 text-[length:var(--aether-editor-font-size)] leading-relaxed focus:outline-none transition-opacity ${
                             block.checked
                               ? 'line-through text-zinc-400 dark:text-zinc-500 opacity-75'
                               : 'text-zinc-800 dark:text-zinc-100'
@@ -1584,6 +2063,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                             inputRefs.current[block.id] = el;
                           }}
                           value={block.content}
+                          spellCheck={preferences.spellCheck}
                           onFocus={() => setActiveBlockId(block.id)}
                           onSelect={(e) => handleTextSelect(block.id, e)}
                           onBlur={() =>
@@ -1592,7 +2072,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                           onChange={(e) => handleTextChange(block, e.target.value)}
                           onKeyDown={(e) => handleBlockKeyDown(e, block, index)}
                           placeholder="Listenpunkt…"
-                          className="flex-1 bg-transparent py-0.5 text-[15px] leading-relaxed text-zinc-800 dark:text-zinc-200 placeholder:text-zinc-400 focus:outline-none"
+                          className="flex-1 bg-transparent py-0.5 text-[length:var(--aether-editor-font-size)] leading-relaxed text-zinc-800 dark:text-zinc-200 placeholder:text-zinc-400 focus:outline-none"
                         />
                       </div>
                     )}
@@ -1605,6 +2085,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                             inputRefs.current[block.id] = el;
                           }}
                           value={block.content}
+                          spellCheck={preferences.spellCheck}
                           onFocus={() => setActiveBlockId(block.id)}
                           onSelect={(e) => handleTextSelect(block.id, e)}
                           onBlur={() =>
@@ -1613,7 +2094,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                           onChange={(e) => handleTextChange(block, e.target.value)}
                           onKeyDown={(e) => handleBlockKeyDown(e, block, index)}
                           placeholder="Zitat eingeben…"
-                          className="w-full bg-transparent italic text-[15px] leading-relaxed text-zinc-700 dark:text-zinc-200 focus:outline-none"
+                          className="w-full bg-transparent italic text-[length:var(--aether-editor-font-size)] leading-relaxed text-zinc-700 dark:text-zinc-200 focus:outline-none"
                         />
                       </div>
                     )}
@@ -2050,6 +2531,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                 </AnimatePresence>
               </div>
             </div>
+            )}
 
             {/* Outgoing Clickable Wikilinks */}
             {outgoingLinks.length > 0 && (
@@ -2158,7 +2640,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
         </div>
 
         {/* Mobile Thumb-Friendly Writing Accessory Bar */}
-        {compactHeader && (
+        {compactHeader && !readMode && (
           <div
             data-testid="mobile-editor-bar"
             className="shrink-0 border-t border-zinc-200/80 dark:border-white/[0.07] bg-[var(--aether-surface)] px-2 py-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))]"

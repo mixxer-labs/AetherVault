@@ -13,13 +13,13 @@ import {
   Hash,
   Layers,
   LayoutGrid,
-  Lock,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Pin,
   Plus,
   Search,
+  Settings,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -34,6 +34,7 @@ import type { ObjectType, SmartArea, ViewMode } from './types';
 import { useVault, VaultProvider } from './context/VaultContext';
 import { NOTE_TEMPLATES } from './utils/noteStats';
 import { SPRING_BOUNCY, SPRING_FLUID, SPRING_SNAPPY } from './utils/motion';
+import { AetherLogo } from './components/AetherLogo';
 import { GlassSurface } from './components/GlassSurface';
 import { MobileShell } from './components/MobileShell';
 import { CardsView } from './components/CardsView';
@@ -44,6 +45,7 @@ import { GraphView } from './components/GraphView';
 import { CanvasView } from './components/CanvasView';
 import { VersionHistoryDrawer } from './components/VersionHistoryDrawer';
 import { SecurityVaultModal } from './components/SecurityVaultModal';
+import { SettingsModal } from './components/SettingsModal';
 import { P2PSyncModal } from './components/P2PSyncModal';
 import { McpAgentHubModal } from './components/McpAgentHubModal';
 import { CommandPalette } from './components/CommandPalette';
@@ -94,6 +96,7 @@ function DesktopSidebar() {
     trashCount,
     createFolder,
     deleteFolder,
+    openSettings,
     setSecurityModalOpen,
     setP2pModalOpen,
     setMcpModalOpen,
@@ -134,14 +137,14 @@ function DesktopSidebar() {
         {/* Brand */}
         <div className="flex items-center justify-between px-2">
           <div className="flex items-center gap-2">
-            <Lock className="h-4 w-4 text-zinc-700 dark:text-zinc-300" />
+            <AetherLogo size={22} />
             <span className="text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
               Aether Vault
             </span>
           </div>
           <button
             type="button"
-            onClick={() => setSecurityModalOpen(true)}
+            onClick={() => openSettings('security')}
             title="100 % Lokal · 0 Cloud-Calls"
             aria-label="Privatsphäre-Status: 100% Lokal"
             className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline"
@@ -365,11 +368,14 @@ function DesktopSidebar() {
       <div className="mt-4 border-t border-[var(--aether-border)] pt-3 space-y-0.5 text-xs">
         <button
           type="button"
-          onClick={() => setSecurityModalOpen(true)}
-          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-900/[0.04] dark:hover:bg-white/[0.05] hover:text-zinc-900 dark:hover:text-zinc-100"
+          onClick={() => openSettings('general')}
+          className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-900/[0.04] dark:hover:bg-white/[0.05] hover:text-zinc-900 dark:hover:text-zinc-100"
         >
-          <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-          <span>Privatsphäre &amp; Tresor</span>
+          <span className="flex items-center gap-2">
+            <Settings className="h-3.5 w-3.5 text-[var(--aether-accent)]" />
+            <span>Einstellungen</span>
+          </span>
+          <kbd className="text-[10px] text-zinc-400">⌘,</kbd>
         </button>
         <button
           type="button"
@@ -393,6 +399,14 @@ function DesktopSidebar() {
               {pendingApprovals}
             </span>
           )}
+        </button>
+        <button
+          type="button"
+          onClick={() => setSecurityModalOpen(true)}
+          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-900/[0.04] dark:hover:bg-white/[0.05] hover:text-zinc-900 dark:hover:text-zinc-100"
+        >
+          <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
+          <span>Privatsphäre &amp; Tresor</span>
         </button>
       </div>
     </div>
@@ -550,13 +564,18 @@ function DesktopShell() {
                               createNoteFromTemplate(tpl.id);
                               setTemplatesOpen(false);
                             }}
-                            className="flex w-full flex-col rounded-lg px-2.5 py-2 text-left hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+                            className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
                           >
-                            <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                              {tpl.name}
+                            <span className="text-base leading-none mt-0.5" aria-hidden="true">
+                              {tpl.icon}
                             </span>
-                            <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                              {tpl.description}
+                            <span className="min-w-0 flex-1">
+                              <span className="block text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                                {tpl.name}
+                              </span>
+                              <span className="block text-[11px] text-zinc-500 dark:text-zinc-400">
+                                {tpl.description}
+                              </span>
                             </span>
                           </button>
                         ))}
@@ -601,6 +620,7 @@ function VaultWorkspaceShell() {
 
       {/* Shared Modals, Drawers & Lock Screen */}
       <VersionHistoryDrawer />
+      <SettingsModal />
       <SecurityVaultModal />
       <P2PSyncModal />
       <McpAgentHubModal />

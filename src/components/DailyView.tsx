@@ -35,9 +35,30 @@ export function DailyView() {
     return new Date(d.getFullYear(), d.getMonth(), 1);
   });
 
-  // Quick local reminder form
+  // Quick local reminder form & quick task capture
   const [remTitle, setRemTitle] = useState('');
   const [remTime, setRemTime] = useState(`${todayIso}T18:00`);
+  const [quickTask, setQuickTask] = useState('');
+
+  const handleAddQuickTask = (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = quickTask.trim();
+    if (!text) return;
+    const targetDaily = getOrCreateDailyNote(selectedDate);
+    updateNote(targetDaily.id, {
+      blocks: [
+        ...targetDaily.blocks,
+        {
+          id: `qt_${Date.now().toString(36)}`,
+          type: 'todo',
+          checked: false,
+          content: text,
+        },
+      ],
+    });
+    setQuickTask('');
+    pushToast('Aufgabe ergänzt', `In Tagesnotiz (${selectedDate}) gespeichert.`, 'success');
+  };
 
   const dailyNote = useMemo(
     () => notes.find((n) => n.dailyDate === selectedDate && !n.deleted) ?? null,
@@ -150,8 +171,8 @@ export function DailyView() {
         {/* Mini Month Calendar */}
         <GlassSurface className="rounded-2xl p-4">
           <div className="mb-3 flex items-center justify-between">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-              <CalendarDays className="h-4 w-4 text-sky-500" />
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              <CalendarDays className="h-4 w-4 text-[var(--aether-accent)]" />
               <span>
                 {calendarMonth.toLocaleDateString('de-DE', {
                   month: 'long',
@@ -160,6 +181,19 @@ export function DailyView() {
               </span>
             </div>
             <div className="flex items-center gap-1">
+              {selectedDate !== todayIso && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedDate(todayIso);
+                    const now = new Date();
+                    setCalendarMonth(new Date(now.getFullYear(), now.getMonth(), 1));
+                  }}
+                  className="rounded-lg border border-[var(--aether-border)] px-2 py-0.5 text-[11px] font-medium text-[var(--aether-accent)] hover:bg-[var(--aether-accent-soft)] transition-colors"
+                >
+                  Heute
+                </button>
+              )}
               <button
                 type="button"
                 aria-label="Vorheriger Monat"
@@ -168,7 +202,7 @@ export function DailyView() {
                     new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() - 1, 1)
                   )
                 }
-                className="rounded-lg p-1 text-slate-500 hover:bg-slate-200/70 dark:hover:bg-white/10"
+                className="rounded-lg p-1 text-zinc-500 hover:bg-zinc-200/70 dark:hover:bg-white/10"
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
@@ -180,7 +214,7 @@ export function DailyView() {
                     new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 1)
                   )
                 }
-                className="rounded-lg p-1 text-slate-500 hover:bg-slate-200/70 dark:hover:bg-white/10"
+                className="rounded-lg p-1 text-zinc-500 hover:bg-zinc-200/70 dark:hover:bg-white/10"
               >
                 <ChevronRight className="h-4 w-4" />
               </button>
@@ -216,7 +250,7 @@ export function DailyView() {
                   {hasDot && (
                     <span
                       className={`h-1 w-1 rounded-full ${
-                        isSelected ? 'bg-white dark:bg-zinc-900' : 'bg-sky-500'
+                        isSelected ? 'bg-white dark:bg-zinc-900' : 'bg-[var(--aether-accent)]'
                       }`}
                     />
                   )}
@@ -244,11 +278,29 @@ export function DailyView() {
         <GlassSurface className="rounded-2xl p-4 space-y-2.5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              <CheckSquare className="h-4 w-4 text-sky-500" />
+              <CheckSquare className="h-4 w-4 text-[var(--aether-accent)]" />
               <span>Offene Aufgaben</span>
             </div>
             <span className="text-xs text-zinc-400 tabular-nums">{openTasks.length}</span>
           </div>
+
+          <form onSubmit={handleAddQuickTask} className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={quickTask}
+              onChange={(e) => setQuickTask(e.target.value)}
+              placeholder="Schnelle Aufgabe hinzufügen…"
+              aria-label="Schnelle Aufgabe für Tagesnotiz"
+              className="flex-1 rounded-lg border border-zinc-200 dark:border-white/10 bg-white/70 dark:bg-zinc-900/70 px-2.5 py-1.5 text-xs text-zinc-800 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-[var(--aether-accent)]/35"
+            />
+            <button
+              type="submit"
+              aria-label="Aufgabe hinzufügen"
+              className="inline-flex items-center justify-center rounded-lg bg-[var(--aether-accent)] px-2.5 py-1.5 text-xs font-medium text-[var(--aether-accent-contrast)] hover:opacity-90 transition-opacity"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          </form>
 
           {openTasks.length === 0 ? (
             <p className="text-xs text-zinc-400">Alle Aufgaben im Tresor sind erledigt.</p>
@@ -330,28 +382,43 @@ export function DailyView() {
             {reminders.length === 0 ? (
               <p className="text-xs text-slate-400">Keine aktiven Erinnerungen gesetzt.</p>
             ) : (
-              reminders.map((rem) => (
-                <button
-                  key={rem.id}
-                  type="button"
-                  onClick={() => openNoteInEditor(rem.id)}
-                  className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200/70 dark:border-white/[0.08] bg-white/60 dark:bg-white/[0.03] px-3 py-2 text-left text-xs hover:border-amber-500/40 transition-colors"
-                >
-                  <span className="truncate font-medium text-slate-800 dark:text-slate-100">
-                    {rem.title}
-                  </span>
-                  <span className="shrink-0 text-[11px] text-amber-600 dark:text-amber-400 tabular-nums">
-                    {rem.reminderAt
-                      ? new Date(rem.reminderAt).toLocaleString('de-DE', {
-                          day: '2-digit',
-                          month: '2-digit',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })
-                      : ''}
-                  </span>
-                </button>
-              ))
+              reminders.map((rem) => {
+                const isOverdue =
+                  Boolean(rem.reminderAt) && new Date(rem.reminderAt!).getTime() < Date.now();
+                return (
+                  <button
+                    key={rem.id}
+                    type="button"
+                    onClick={() => openNoteInEditor(rem.id)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-colors ${
+                      isOverdue
+                        ? 'border-rose-500/35 bg-rose-500/[0.06] hover:border-rose-500/55'
+                        : 'border-zinc-200/70 dark:border-white/[0.08] bg-white/60 dark:bg-white/[0.03] hover:border-amber-500/40'
+                    }`}
+                  >
+                    <span className="truncate font-medium text-zinc-800 dark:text-zinc-100">
+                      {rem.title}
+                    </span>
+                    <span
+                      className={`shrink-0 text-[11px] tabular-nums ${
+                        isOverdue
+                          ? 'font-medium text-rose-600 dark:text-rose-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {isOverdue ? 'Fällig · ' : ''}
+                      {rem.reminderAt
+                        ? new Date(rem.reminderAt).toLocaleString('de-DE', {
+                            day: '2-digit',
+                            month: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })
+                        : ''}
+                    </span>
+                  </button>
+                );
+              })
             )}
           </div>
         </GlassSurface>

@@ -61,7 +61,7 @@ export function VersionHistoryDrawer() {
     <AnimatePresence>
       {note && (
         <div
-          className="fixed inset-0 z-50 flex justify-end bg-slate-950/45 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex justify-end bg-zinc-950/55"
           onClick={() => setVersionDrawerNoteId(null)}
         >
           <motion.div

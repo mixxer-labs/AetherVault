@@ -2,7 +2,6 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import type {
   CanvasEdge,
   CanvasNode,
-  CardTint,
   Folder,
   McpApprovalItem,
   McpAuditEntry,
@@ -17,6 +16,7 @@ import type {
   SyncLogEntry,
   SyncState,
   ThemeMode,
+  UserPreferences,
   VaultNote,
   VaultSecurityMeta,
   VaultSnapshot,
@@ -29,15 +29,18 @@ import {
   createSeedNotes,
   getTodayIso,
 } from '../data/seedVault';
-import { platformAdapter } from '../services/platformAdapter';
+import { platformAdapter, type StorageStats } from '../services/platformAdapter';
 import {
+  constantTimeEqual,
   decryptWithPassphrase,
   deriveAesKey,
   encryptPayloadWithKey,
   encryptWithPassphrase,
+  generateBearerToken,
   generateDeviceIdentityFingerprint,
   generateRecoveryPhrase,
   generateSaltHex,
+  hashRecoveryPhrase,
   type EncryptedEnvelope,
 } from '../services/cryptoVault';
 import { mergeVaultSnapshots } from '../services/p2pSync';
@@ -47,11 +50,33 @@ import {
   getVisibleNotesForAgent,
   MCP_SPEC_VERSION,
   MCP_TOOLS,
+  McpRateLimiter,
   type JsonRpcRequest,
   type JsonRpcResponse,
 } from '../services/mcpEngine';
 import { exportVaultAsMarkdownBundle, importMarkdownBundle } from '../services/markdownCodec';
+import {
+  clampString,
+  isPlainObject,
+  safeJsonParse,
+  sanitizeIncomingSnapshot,
+  validateEncryptedEnvelope,
+} from '../services/vaultValidator';
 import { NOTE_TEMPLATES, sortNotes, type NoteSortMode } from '../utils/noteStats';
+
+export type SettingsTab = 'general' | 'editor' | 'security' | 'sync' | 'mcp' | 'data';
+
+export const DEFAULT_PREFERENCES: UserPreferences = {
+  accent: 'blue',
+  editorFontSize: 'normal',
+  editorWidth: 'focused',
+  defaultView: 'documents',
+  spellCheck: true,
+  showWordCount: true,
+  reducedMotion: false,
+  autoSnapshotMinutes: 2,
+  requireMcpTokenForWindowApi: false,
+};
 
 export interface ToastAction {
   label: string;
@@ -76,6 +101,7 @@ const STORAGE_VAULT_KEY = 'vault_payload_v1';
 const STORAGE_SECURITY_KEY = 'vault_security_meta_v1';
 const STORAGE_DEVICE_KEY = 'vault_device_identity_v1';
 const STORAGE_THEME_KEY = 'vault_theme_v1';
+const STORAGE_PREFS_KEY = 'vault_prefs_v1';
 
 function uid(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -106,6 +132,15 @@ interface VaultContextValue {
   setFocusMode: (v: boolean) => void;
   noteSortMode: NoteSortMode;
   setNoteSortMode: (m: NoteSortMode) => void;
+
+  // Preferences & Settings
+  preferences: UserPreferences;
+  updatePreferences: (patch: Partial<UserPreferences>) => void;
+  settingsModalOpen: boolean;
+  setSettingsModalOpen: (v: boolean) => void;
+  settingsTab: SettingsTab;
+  setSettingsTab: (t: SettingsTab) => void;
+  openSettings: (tab?: SettingsTab) => void;
 
   // Modals & Drawers
   commandPaletteOpen: boolean;
@@ -159,6 +194,8 @@ interface VaultContextValue {
   updateAutoLockMinutes: (minutes: number) => void;
   lockVault: () => void;
   unlockVault: (passphrase: string) => Promise<boolean>;
+  verifyRecoveryPhrase: (wordsInput: string) => Promise<boolean>;
+  getStorageStats: () => Promise<StorageStats>;
   exportMarkdownArchive: () => string;
   importMarkdownArchive: (raw: string) => number;
   exportEncryptedAetherFile: (passphrase: string) => Promise<string>;
@@ -185,6 +222,7 @@ interface VaultContextValue {
   // Zero-Trust MCP
   mcpPolicy: McpPolicy;
   updateMcpPolicy: (patch: Partial<McpPolicy>) => void;
+  rotateMcpBearerToken: () => string;
   mcpAudit: McpAuditEntry[];
   mcpApprovals: McpApprovalItem[];
   runMcpJsonRpc: (req: JsonRpcRequest) => JsonRpcResponse;
@@ -231,6 +269,9 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   const [focusMode, setFocusMode] = useState(false);
   const [noteSortMode, setNoteSortMode] = useState<NoteSortMode>('updated');
 
+  const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [securityModalOpen, setSecurityModalOpen] = useState(false);
   const [p2pModalOpen, setP2pModalOpen] = useState(false);
@@ -270,6 +311,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
 
   const cryptoKeyRef = useRef<CryptoKey | null>(null);
   const meshChannelRef = useRef<BroadcastChannel | null>(null);
+  const mcpRateLimiterRef = useRef<McpRateLimiter>(new McpRateLimiter(60, 60_000));
   const lastActivityRef = useRef<number>(Date.now());
   const hydratedRef = useRef(false);
 
@@ -283,6 +325,8 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     mcpAudit,
     mcpApprovals,
     syncState,
+    security,
+    preferences,
   });
   stateRef.current = {
     folders,
@@ -293,6 +337,8 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     mcpAudit,
     mcpApprovals,
     syncState,
+    security,
+    preferences,
   };
 
   const pushToast = useCallback(
@@ -318,7 +364,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Theme sync on <html>
+  // Theme & CI Preferences sync on <html>
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') {
@@ -326,13 +372,28 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     } else {
       root.classList.remove('dark');
     }
+    root.dataset.accent = preferences.accent;
+    root.dataset.editorSize = preferences.editorFontSize;
+    root.dataset.editorWidth = preferences.editorWidth;
+    root.dataset.reducedMotion = preferences.reducedMotion ? 'true' : 'false';
+
     if (hydratedRef.current) {
       platformAdapter.storage.setItem(STORAGE_THEME_KEY, theme).catch(() => {});
+      platformAdapter.storage.setItem(STORAGE_PREFS_KEY, preferences).catch(() => {});
     }
-  }, [theme]);
+  }, [theme, preferences]);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
+
+  const updatePreferences = useCallback((patch: Partial<UserPreferences>) => {
+    setPreferences((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const openSettings = useCallback((tab: SettingsTab = 'general') => {
+    setSettingsTab(tab);
+    setSettingsModalOpen(true);
   }, []);
 
   // Initial Hydration from IndexedDB + Device Identity Fingerprint
@@ -343,6 +404,18 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         const savedTheme = await platformAdapter.storage.getItem<ThemeMode>(STORAGE_THEME_KEY);
         if (active && (savedTheme === 'dark' || savedTheme === 'light')) {
           setTheme(savedTheme);
+        }
+
+        const savedPrefs = await platformAdapter.storage.getItem<Partial<UserPreferences>>(STORAGE_PREFS_KEY);
+        if (active && savedPrefs && isPlainObject(savedPrefs)) {
+          const mergedPrefs: UserPreferences = {
+            ...DEFAULT_PREFERENCES,
+            ...savedPrefs,
+          };
+          setPreferences(mergedPrefs);
+          if (mergedPrefs.defaultView) {
+            setViewMode(mergedPrefs.defaultView);
+          }
         }
 
         // Device cryptographic identity
@@ -542,11 +615,12 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     return () => clearInterval(interval);
   }, [pushToast]);
 
-  // Global keyboard shortcuts (Cmd/Ctrl+K, Cmd/Ctrl+L, Cmd/Ctrl+., Alt+1..6)
+  // Global keyboard shortcuts (Cmd/Ctrl+K, Cmd/Ctrl+,, Cmd/Ctrl+L, Cmd/Ctrl+., Alt+1..6)
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setCommandPaletteOpen(false);
+        setSettingsModalOpen(false);
         setMcpModalOpen(false);
         setP2pModalOpen(false);
         setSecurityModalOpen(false);
@@ -557,16 +631,20 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       if (mod && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCommandPaletteOpen((v) => !v);
+      } else if (mod && e.key === ',') {
+        e.preventDefault();
+        setSettingsModalOpen((v) => !v);
       } else if (mod && e.key.toLowerCase() === 'l') {
         e.preventDefault();
         if (security.encryptionEnabled) {
           cryptoKeyRef.current = null;
           setSecurity((prev) => ({ ...prev, locked: true }));
         } else {
-          setSecurityModalOpen(true);
+          setSettingsTab('security');
+          setSettingsModalOpen(true);
           pushToast(
             'Tresor-Sperre einrichten',
-            'Vergib zuerst eine Master-Passphrase im Privatsphäre-Zentrum.',
+            'Vergib zuerst eine Master-Passphrase in den Sicherheits-Einstellungen.',
             'info'
           );
         }
@@ -698,7 +776,8 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
           let versions = note.versions;
           const lastVersionTs = versions[0]?.timestamp ?? 0;
 
-          if (snapshotReason || now - lastVersionTs > 90_000) {
+          const snapIntervalMs = Math.max(1, stateRef.current.preferences.autoSnapshotMinutes) * 60_000;
+          if (snapshotReason || now - lastVersionTs > snapIntervalMs) {
             const snap = snapshotFromNote(
               note,
               snapshotReason ?? 'Auto-Snapshot',
@@ -1052,13 +1131,14 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     setCanvasNodes((prev) => [...prev, node]);
   }, []);
 
-  // Security & Lock Screen
+  // Security & Lock Screen (Zero-Cleartext Recovery + Progressive Brute-Force Backoff)
   const enablePassphraseEncryption = useCallback(
     async (passphrase: string, autoLockMinutes: number): Promise<string[]> => {
       const saltHex = generateSaltHex();
       const key = await deriveAesKey(passphrase, saltHex);
       const verifier = await encryptPayloadWithKey('AETHER_VAULT_OK_V1', key, saltHex);
       const recoveryWords = generateRecoveryPhrase();
+      const recoveryHashHex = await hashRecoveryPhrase(recoveryWords, saltHex);
 
       cryptoKeyRef.current = key;
 
@@ -1076,20 +1156,37 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         saltHex,
         verifierCiphertext: verifier.ciphertextBase64,
         verifierIv: verifier.ivHex,
-        recoveryWords,
+        recoveryHashHex,
+        recoveryConfiguredAt: Date.now(),
+        failedUnlockAttempts: 0,
+        lockoutUntil: undefined,
         cloudCallsCount: 0,
       };
       await platformAdapter.storage.setItem(STORAGE_SECURITY_KEY, meta);
       setSecurity(meta);
       pushToast(
         'AES-256-GCM Tresor aktiviert',
-        'Alle lokalen Daten in IndexedDB sind jetzt verschlüsselt.',
+        'Alle lokalen Daten sind verschlüsselt. Recovery-Wörter werden nur einmalig angezeigt.',
         'success'
       );
       return recoveryWords;
     },
     [exportCurrentSnapshot, pushToast]
   );
+
+  const verifyRecoveryPhrase = useCallback(async (wordsInput: string): Promise<boolean> => {
+    const sec = stateRef.current.security;
+    if (!sec.saltHex || !sec.recoveryHashHex) return false;
+    const words = wordsInput
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (words.length !== 12) return false;
+    const computed = await hashRecoveryPhrase(words, sec.saltHex);
+    return constantTimeEqual(computed, sec.recoveryHashHex);
+  }, []);
+
+  const getStorageStats = useCallback(() => platformAdapter.storage.getStorageStats(), []);
 
   const updateAutoLockMinutes = useCallback((minutes: number) => {
     setSecurity((prev) => {
@@ -1101,7 +1198,8 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
 
   const lockVault = useCallback(() => {
     if (!security.encryptionEnabled) {
-      setSecurityModalOpen(true);
+      setSettingsTab('security');
+      setSettingsModalOpen(true);
       return;
     }
     cryptoKeyRef.current = null;
@@ -1110,47 +1208,86 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
 
   const unlockVault = useCallback(
     async (passphrase: string): Promise<boolean> => {
-      if (!security.saltHex || !security.verifierCiphertext || !security.verifierIv) {
+      const currentSec = stateRef.current.security;
+      if (!currentSec.saltHex || !currentSec.verifierCiphertext || !currentSec.verifierIv) {
         return false;
       }
+      if (currentSec.lockoutUntil && Date.now() < currentSec.lockoutUntil) {
+        return false;
+      }
+
+      const recordFailure = () => {
+        const attempts = (currentSec.failedUnlockAttempts ?? 0) + 1;
+        const lockoutMs =
+          attempts >= 5 ? Math.min(300_000, 15_000 * Math.pow(2, attempts - 5)) : 0;
+        const nextMeta: VaultSecurityMeta = {
+          ...currentSec,
+          failedUnlockAttempts: attempts,
+          lockoutUntil: lockoutMs > 0 ? Date.now() + lockoutMs : undefined,
+        };
+        setSecurity(nextMeta);
+        platformAdapter.storage.setItem(STORAGE_SECURITY_KEY, nextMeta).catch(() => {});
+      };
+
       try {
-        const key = await deriveAesKey(passphrase, security.saltHex);
+        const key = await deriveAesKey(passphrase, currentSec.saltHex);
         const check = await platformAdapter.crypto.decrypt(
           {
             alg: 'AES-256-GCM',
             kdf: 'PBKDF2-SHA256',
             iterations: 300_000,
-            saltHex: security.saltHex,
-            ivHex: security.verifierIv,
-            ciphertextBase64: security.verifierCiphertext,
+            saltHex: currentSec.saltHex,
+            ivHex: currentSec.verifierIv,
+            ciphertextBase64: currentSec.verifierCiphertext,
             version: 1,
           },
           key
         );
-        if (check !== 'AETHER_VAULT_OK_V1') return false;
+        if (check !== 'AETHER_VAULT_OK_V1') {
+          recordFailure();
+          return false;
+        }
 
         cryptoKeyRef.current = key;
         const record = await platformAdapter.storage.getItem<StoredVaultRecord>(STORAGE_VAULT_KEY);
         if (record?.encrypted && record.envelope) {
           const raw = await platformAdapter.crypto.decrypt(record.envelope, key);
-          const snap = JSON.parse(raw) as VaultSnapshot;
-          setFolders(snap.folders.length ? snap.folders : createSeedFolders());
-          setNotes(snap.notes);
-          setCanvasNodes(snap.canvasNodes);
-          setCanvasEdges(snap.canvasEdges);
-          if (snap.mcpPolicy) setMcpPolicy(snap.mcpPolicy);
-          if (snap.mcpAudit) setMcpAudit(snap.mcpAudit);
-          if (snap.mcpApprovals) setMcpApprovals(snap.mcpApprovals);
+          const parsed = safeJsonParse<VaultSnapshot>(raw);
+          if (parsed.ok && isPlainObject(parsed.value)) {
+            const snap = parsed.value;
+            const validated = sanitizeIncomingSnapshot(snap);
+            if (validated.ok) {
+              setFolders(
+                validated.snapshot.folders.length
+                  ? validated.snapshot.folders
+                  : createSeedFolders()
+              );
+              setNotes(validated.snapshot.notes);
+              setCanvasNodes(validated.snapshot.canvasNodes);
+              setCanvasEdges(validated.snapshot.canvasEdges);
+            }
+            if (snap.mcpPolicy) setMcpPolicy(snap.mcpPolicy);
+            if (Array.isArray(snap.mcpAudit)) setMcpAudit(snap.mcpAudit);
+            if (Array.isArray(snap.mcpApprovals)) setMcpApprovals(snap.mcpApprovals);
+          }
         }
         lastActivityRef.current = Date.now();
-        setSecurity((prev) => ({ ...prev, locked: false }));
+        const unlockedMeta: VaultSecurityMeta = {
+          ...currentSec,
+          locked: false,
+          failedUnlockAttempts: 0,
+          lockoutUntil: undefined,
+        };
+        setSecurity(unlockedMeta);
+        platformAdapter.storage.setItem(STORAGE_SECURITY_KEY, unlockedMeta).catch(() => {});
         pushToast('Tresor entsperrt', 'Lokaler AES-256-GCM-Schlüssel aktiv.', 'success');
         return true;
       } catch {
+        recordFailure();
         return false;
       }
     },
-    [security.saltHex, security.verifierCiphertext, security.verifierIv, pushToast]
+    [pushToast]
   );
 
   // Markdown & .aether Export / Import
@@ -1250,13 +1387,36 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       passphrase: string
     ): Promise<{ ok: boolean; summary?: MergeSummary; error?: string }> => {
       try {
-        const parsed = JSON.parse(rawJson) as { envelope?: EncryptedEnvelope };
-        if (!parsed.envelope) {
+        const outer = safeJsonParse<{ envelope?: unknown }>(rawJson);
+        if (!outer.ok || !isPlainObject(outer.value) || !outer.value.envelope) {
           return { ok: false, error: 'Ungültige .aether-Dateistruktur.' };
         }
-        const plaintext = await decryptWithPassphrase(parsed.envelope, passphrase);
-        const snap = JSON.parse(plaintext) as VaultSnapshot;
-        const summary = mergeIncomingSnapshot(snap, 'Datei-Merge', 'Air-Gapped .aether');
+        const envCheck = validateEncryptedEnvelope(outer.value.envelope);
+        if (!envCheck.ok) {
+          return { ok: false, error: envCheck.error };
+        }
+        const plaintext = await decryptWithPassphrase(envCheck.envelope, passphrase);
+        const snapRes = safeJsonParse<VaultSnapshot>(plaintext);
+        if (!snapRes.ok) {
+          return { ok: false, error: 'Entschlüsselter Tresor-Inhalt ist ungültig.' };
+        }
+        const validated = sanitizeIncomingSnapshot(snapRes.value);
+        if (!validated.ok) {
+          return { ok: false, error: validated.error };
+        }
+        const summary = mergeIncomingSnapshot(
+          {
+            schemaVersion: 1,
+            exportedAt: Date.now(),
+            deviceId: 'air-gapped',
+            ...validated.snapshot,
+            mcpPolicy: stateRef.current.mcpPolicy,
+            mcpAudit: [],
+            mcpApprovals: [],
+          },
+          'Datei-Merge',
+          'Air-Gapped .aether'
+        );
         pushToast(
           '.aether-Tresor zusammengeführt',
           `+${summary.added} neu · ${summary.updated} aktualisiert · ${summary.conflictsPreserved} Konflikte geschützt.`,
@@ -1343,43 +1503,56 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       setSyncState((prev) => ({ ...prev, meshEnabled: true }));
 
       channel.onmessage = (ev) => {
-        const msg = ev.data as {
-          kind: string;
-          fromId: string;
-          fromName: string;
-          safetyNumber: string;
-          snapshot?: VaultSnapshot;
-        };
-        if (!msg || msg.fromId === stateRef.current.syncState.deviceId) return;
+        if (!isPlainObject(ev.data)) return;
+        const raw = ev.data;
+        const fromId = clampString(raw.fromId, 80, '').trim();
+        const fromName = clampString(raw.fromName, 64, 'Tab-Peer').trim() || 'Tab-Peer';
+        const safetyNumber = clampString(raw.safetyNumber, 64, '');
+        const kind = typeof raw.kind === 'string' ? raw.kind : '';
+        if (!fromId || fromId === stateRef.current.syncState.deviceId) return;
 
         setSyncState((prev) => {
-          const others = prev.connectedPeers.filter((p) => p.id !== msg.fromId);
+          const others = prev.connectedPeers.filter((p) => p.id !== fromId);
           return {
             ...prev,
             connectedPeers: [
               ...others,
               {
-                id: msg.fromId,
-                name: msg.fromName,
+                id: fromId,
+                name: fromName,
                 lastSeen: Date.now(),
-                safetyNumber: msg.safetyNumber,
+                safetyNumber,
               },
             ],
           };
         });
 
-        if (msg.kind === 'hello') {
+        if (kind === 'hello') {
           channel.postMessage({
             kind: 'hello-ack',
             fromId: stateRef.current.syncState.deviceId,
             fromName: stateRef.current.syncState.deviceName,
             safetyNumber: stateRef.current.syncState.safetyNumber,
           });
-        } else if (msg.kind === 'sync-snapshot' && msg.snapshot) {
-          const summary = mergeIncomingSnapshot(msg.snapshot, 'BroadcastChannel', msg.fromName);
+        } else if (kind === 'sync-snapshot' && raw.snapshot && !stateRef.current.security.locked) {
+          const validated = sanitizeIncomingSnapshot(raw.snapshot);
+          if (!validated.ok) return;
+          const summary = mergeIncomingSnapshot(
+            {
+              schemaVersion: 1,
+              exportedAt: Date.now(),
+              deviceId: fromId,
+              ...validated.snapshot,
+              mcpPolicy: stateRef.current.mcpPolicy,
+              mcpAudit: [],
+              mcpApprovals: [],
+            },
+            'BroadcastChannel',
+            fromName
+          );
           if (summary.added > 0 || summary.updated > 0 || summary.conflictsPreserved > 0) {
             pushToast(
-              `Live-Sync von ${msg.fromName}`,
+              `Live-Sync von ${fromName}`,
               `+${summary.added} neu · ${summary.updated} aktualisiert.`,
               'success'
             );
@@ -1415,7 +1588,19 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setDeviceName = useCallback((deviceName: string) => {
-    setSyncState((prev) => ({ ...prev, deviceName }));
+    const clean = clampString(deviceName, 48, '').trim() || 'Dieses Gerät';
+    setSyncState((prev) => {
+      const next = { ...prev, deviceName: clean };
+      platformAdapter.storage
+        .setItem(STORAGE_DEVICE_KEY, {
+          deviceId: next.deviceId,
+          deviceName: clean,
+          safetyNumber: next.safetyNumber,
+          emojiFingerprint: next.emojiFingerprint,
+        })
+        .catch(() => {});
+      return next;
+    });
   }, []);
 
   // Zero-Trust MCP Execution & Approval Queue
@@ -1423,12 +1608,26 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     setMcpPolicy((prev) => ({ ...prev, ...patch }));
   }, []);
 
-  const makeMcpExecutionContext = useCallback(() => {
+  const rotateMcpBearerToken = useCallback((): string => {
+    const freshToken = generateBearerToken();
+    setMcpPolicy((prev) => ({ ...prev, bearerToken: freshToken }));
+    pushToast(
+      'MCP-Token rotiert',
+      'Ein neuer kryptografischer Bearer-Token wurde lokal erzeugt.',
+      'success'
+    );
+    return freshToken;
+  }, [pushToast]);
+
+  const makeMcpExecutionContext = useCallback((options?: { requireBearerAuth?: boolean }) => {
     const s = stateRef.current;
     return {
       notes: s.notes,
       folders: s.folders,
       policy: s.mcpPolicy,
+      locked: s.security.locked,
+      requireBearerAuth: options?.requireBearerAuth ?? false,
+      rateLimiter: mcpRateLimiterRef.current,
       onCreateNote: (input: {
         title: string;
         folderId: string;
@@ -1606,13 +1805,21 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     [restoreNoteVersion, pushToast]
   );
 
-  // Expose live `window.aetherAPI` for local scripts & browser agents
+  // Expose live `window.aetherAPI` for local scripts & browser agents (lock-aware + optional token auth)
   useEffect(() => {
+    const dispatchExternal = (req: JsonRpcRequest) =>
+      executeMcpRequest(
+        req,
+        makeMcpExecutionContext({
+          requireBearerAuth: stateRef.current.preferences.requireMcpTokenForWindowApi,
+        })
+      );
+
     window.aetherAPI = {
       specVersion: MCP_SPEC_VERSION,
-      request: (req) => runMcpJsonRpc(req),
+      request: (req) => dispatchExternal(req),
       search: (query) =>
-        runMcpJsonRpc({
+        dispatchExternal({
           jsonrpc: '2.0',
           id: Date.now(),
           method: 'tools/call',
@@ -1629,7 +1836,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     return () => {
       delete window.aetherAPI;
     };
-  }, [runMcpJsonRpc, security.encryptionEnabled]);
+  }, [makeMcpExecutionContext, security.encryptionEnabled]);
 
   // Derived data: tags, due tasks count, filtered notes
   const allTags = useMemo(() => {
@@ -1752,6 +1959,13 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     setFocusMode,
     noteSortMode,
     setNoteSortMode,
+    preferences,
+    updatePreferences,
+    settingsModalOpen,
+    setSettingsModalOpen,
+    settingsTab,
+    setSettingsTab,
+    openSettings,
     commandPaletteOpen,
     setCommandPaletteOpen,
     securityModalOpen,
@@ -1795,6 +2009,8 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     updateAutoLockMinutes,
     lockVault,
     unlockVault,
+    verifyRecoveryPhrase,
+    getStorageStats,
     exportMarkdownArchive,
     importMarkdownArchive,
     exportEncryptedAetherFile,
@@ -1810,6 +2026,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     setDeviceName,
     mcpPolicy,
     updateMcpPolicy,
+    rotateMcpBearerToken,
     mcpAudit,
     mcpApprovals,
     runMcpJsonRpc,

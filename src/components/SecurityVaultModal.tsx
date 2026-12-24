@@ -50,9 +50,7 @@ export function SecurityVaultModal() {
   const [autoLock, setAutoLock] = useState(security.autoLockMinutes);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [recoveryWords, setRecoveryWords] = useState<string[] | null>(
-    security.recoveryWords ?? null
-  );
+  const [recoveryWords, setRecoveryWords] = useState<string[] | null>(null);
   const [exportPass, setExportPass] = useState('');
   const [copiedRecovery, setCopiedRecovery] = useState(false);
 
@@ -130,7 +128,7 @@ export function SecurityVaultModal() {
     <AnimatePresence>
       {securityModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4"
           onClick={() => setSecurityModalOpen(false)}
         >
           <motion.div
@@ -297,9 +295,9 @@ export function SecurityVaultModal() {
 
                 {recoveryWords && (
                   <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.08] p-3 text-xs space-y-2">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-amber-700 dark:text-amber-300">
-                        12-Wörter-Recovery-Phrase (Offline sicher aufbewahren)
+                        12-Wörter-Recovery-Phrase (einmalig angezeigt — offline sicher notieren)
                       </span>
                       <button
                         type="button"
@@ -318,13 +316,22 @@ export function SecurityVaultModal() {
                       {recoveryWords.map((w, idx) => (
                         <div
                           key={idx}
-                          className="rounded-lg bg-white/70 dark:bg-slate-950/60 px-2 py-1 text-slate-800 dark:text-slate-100 tabular-nums"
+                          className="rounded-lg bg-white/70 dark:bg-zinc-950/60 px-2 py-1 text-zinc-800 dark:text-zinc-100 tabular-nums"
                         >
-                          <span className="mr-1.5 text-slate-400">{idx + 1}.</span>
+                          <span className="mr-1.5 text-zinc-400">{idx + 1}.</span>
                           {w}
                         </div>
                       ))}
                     </div>
+                    <p className="text-[11px] text-amber-700/80 dark:text-amber-300/80">
+                      Aus Sicherheitsgründen speichert Aether Vault nur einen gesalzenen SHA-256-Prüfhash — niemals deine Klartext-Wörter.
+                    </p>
+                  </div>
+                )}
+
+                {!recoveryWords && security.recoveryHashHex && (
+                  <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/[0.06] px-3 py-2 text-[11px] text-emerald-700 dark:text-emerald-300">
+                    12-Wörter-Recovery aktiv · Nur gesalzener SHA-256-Prüfhash gespeichert (kein Klartext in IndexedDB).
                   </div>
                 )}
               </div>

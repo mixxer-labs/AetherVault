@@ -20,6 +20,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Settings,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -37,6 +38,7 @@ import { computeNoteMetrics, NOTE_TEMPLATES } from '../utils/noteStats';
 import { SPRING_BOUNCY, SPRING_FLUID, SPRING_SNAPPY } from '../utils/motion';
 import { computePillScrubState } from '../utils/pillScrub';
 import { resolveScrollNavVisibility } from '../utils/scrollNav';
+import { AetherLogo } from './AetherLogo';
 import { BlockEditor } from './BlockEditor';
 import { DatabaseView } from './DatabaseView';
 import { GraphView } from './GraphView';
@@ -76,6 +78,7 @@ export function MobileShell() {
     emptyTrash,
     getOrCreateDailyNote,
     rolloverOpenTasksToDaily,
+    openSettings,
     setSecurityModalOpen,
     setP2pModalOpen,
     setMcpModalOpen,
@@ -1212,7 +1215,7 @@ export function MobileShell() {
       <AnimatePresence>
         {composeSheetOpen && (
           <div
-            className="fixed inset-0 z-50 flex items-end bg-black/45 backdrop-blur-xs"
+            className="fixed inset-0 z-50 flex items-end bg-zinc-950/55"
             onClick={() => setComposeSheetOpen(false)}
           >
             <motion.div
@@ -1229,7 +1232,7 @@ export function MobileShell() {
               {/* 1-Tap Quick Templates */}
               <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
                 <span className="inline-flex shrink-0 items-center gap-1 pr-1 text-[11px] font-medium text-zinc-400">
-                  <Sparkles className="h-3 w-3 text-sky-500" />
+                  <Sparkles className="h-3 w-3 text-[var(--aether-accent)]" />
                   Vorlagen
                 </span>
                 {NOTE_TEMPLATES.map((tpl) => (
@@ -1276,7 +1279,7 @@ export function MobileShell() {
                     onClick={() => setQuickChecklist((v) => !v)}
                     className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 text-xs font-medium ${
                       quickChecklist
-                        ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300'
+                        ? 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent)]'
                         : 'text-zinc-500'
                     }`}
                   >
@@ -1315,7 +1318,7 @@ export function MobileShell() {
       <AnimatePresence>
         {sheetOpen && (
           <div
-            className="fixed inset-0 z-50 flex items-end bg-black/45 backdrop-blur-xs"
+            className="fixed inset-0 z-50 flex items-end bg-zinc-950/55"
             onClick={() => setSheetOpen(false)}
           >
             <motion.div
@@ -1330,11 +1333,14 @@ export function MobileShell() {
             >
               <div className="mx-auto h-1.5 w-10 rounded-full bg-zinc-300 dark:bg-zinc-700" />
               <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
-                    Aether Vault
-                  </h2>
-                  <p className="text-xs text-zinc-500">100 % lokal · 0 Cloud-Calls</p>
+                <div className="flex items-center gap-2.5">
+                  <AetherLogo size={28} />
+                  <div>
+                    <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
+                      Aether Vault
+                    </h2>
+                    <p className="text-xs text-zinc-500">100 % lokal · 0 Cloud-Calls</p>
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -1349,6 +1355,21 @@ export function MobileShell() {
               </div>
 
               <div className="overflow-hidden rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] divide-y divide-zinc-100 dark:divide-white/[0.06] text-sm">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSheetOpen(false);
+                    openSettings('general');
+                  }}
+                  className="flex w-full min-h-[50px] items-center justify-between px-4 py-3 text-left"
+                >
+                  <span className="flex items-center gap-3 font-medium">
+                    <Settings className="h-4 w-4 text-[var(--aether-accent)]" />
+                    Einstellungen
+                  </span>
+                  <ChevronRight className="h-4 w-4 text-zinc-400" />
+                </button>
+
                 <button
                   type="button"
                   onClick={() => {

@@ -172,7 +172,7 @@ export function CardsView() {
                 }}
                 className={`rounded-lg p-1.5 transition-colors ${
                   note.pinned
-                    ? 'text-sky-500 bg-sky-500/10'
+                    ? 'text-[var(--aether-accent)] bg-[var(--aether-accent-soft)]'
                     : 'text-slate-400 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-slate-200/70 dark:hover:bg-white/10'
                 }`}
               >
@@ -226,7 +226,7 @@ export function CardsView() {
                     onClick={(e) => toggleTodoOnCard(note, todo.id, e)}
                     className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
                       todo.checked
-                        ? 'border-sky-500 bg-sky-500 text-white'
+                        ? 'border-[var(--aether-accent)] bg-[var(--aether-accent)] text-[var(--aether-accent-contrast)]'
                         : 'border-slate-300 dark:border-slate-600'
                     }`}
                   >

@@ -3,10 +3,12 @@ import { motion } from 'framer-motion';
 import {
   ArrowUpDown,
   CheckSquare,
+  CopyPlus,
   FileText,
   Pin,
   Plus,
   RotateCcw,
+  Search,
   ShieldAlert,
   Trash2,
   X,
@@ -32,6 +34,7 @@ export function DocumentsView() {
     setActiveNoteId,
     createNote,
     updateNote,
+    duplicateNote,
     deleteNote,
     restoreNote,
     permanentlyDeleteNote,
@@ -151,6 +154,33 @@ export function DocumentsView() {
               )}
             </div>
 
+            {/* Instant Inline Note List Filter */}
+            {!isTrashView && (
+              <div className="border-b border-zinc-200/60 dark:border-white/[0.06] px-2.5 py-2">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Liste filtern…"
+                    aria-label="Notizliste filtern"
+                    className="w-full rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-white/[0.03] pl-8 pr-7 py-1.5 text-xs text-zinc-800 dark:text-zinc-100 placeholder:text-zinc-400 focus:border-[var(--aether-accent)]/50 focus:outline-none"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Filter leeren"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Active Filter Summary Strip */}
             {hasActiveFilter && (
               <div className="flex items-center justify-between gap-2 border-b border-zinc-200/60 dark:border-white/[0.06] bg-zinc-100/60 dark:bg-white/[0.025] px-3.5 py-1.5 text-[11px]">
@@ -160,7 +190,7 @@ export function DocumentsView() {
                 <button
                   type="button"
                   onClick={clearFilters}
-                  className="inline-flex shrink-0 items-center gap-0.5 font-medium text-sky-600 dark:text-sky-400 hover:underline"
+                  className="inline-flex shrink-0 items-center gap-0.5 font-medium text-[var(--aether-accent)] hover:underline"
                 >
                   <X className="h-3 w-3" />
                   Alle
@@ -236,7 +266,7 @@ export function DocumentsView() {
                           )}
                           {item.pinned && (
                             <Pin
-                              className="h-3 w-3 text-sky-500 group-hover:hidden"
+                              className="h-3 w-3 text-[var(--aether-accent)] group-hover:hidden"
                               aria-label="Angepinnt"
                             />
                           )}
@@ -250,11 +280,23 @@ export function DocumentsView() {
                             }}
                             className={`hidden group-hover:inline-flex rounded p-1 transition-colors ${
                               item.pinned
-                                ? 'text-sky-500 hover:bg-sky-500/10'
+                                ? 'text-[var(--aether-accent)] hover:bg-[var(--aether-accent-soft)]'
                                 : 'text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-white/10 hover:text-zinc-700 dark:hover:text-zinc-200'
                             }`}
                           >
                             <Pin className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Notiz duplizieren"
+                            title="Duplizieren"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              duplicateNote(item.id);
+                            }}
+                            className="hidden group-hover:inline-flex rounded p-1 text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-white/10 hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors"
+                          >
+                            <CopyPlus className="h-3 w-3" />
                           </button>
                           <button
                             type="button"

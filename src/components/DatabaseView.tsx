@@ -2,6 +2,9 @@ import React, { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowRight,
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
   Columns3,
   Eye,
   EyeOff,
@@ -15,10 +18,11 @@ import {
 } from 'lucide-react';
 import type { NotePriority, NoteStatus, ObjectType, VaultNote } from '../types';
 import { useVault } from '../context/VaultContext';
+import { getTodayIso } from '../data/seedVault';
 import { SPRING_FLUID, SPRING_SNAPPY } from '../utils/motion';
 import { GlassSurface } from './GlassSurface';
 
-type DbLayout = 'kanban' | 'table' | 'gallery';
+type DbLayout = 'kanban' | 'table' | 'gallery' | 'calendar';
 
 const STATUS_COLUMNS: NoteStatus[] = ['Entwurf', 'Aktiv', 'Wartend', 'Erledigt'];
 const PRIORITIES: NotePriority[] = ['Niedrig', 'Mittel', 'Hoch'];
@@ -38,6 +42,11 @@ export function DatabaseView() {
   const [sortBy, setSortBy] = useState<'updated' | 'title' | 'priority'>('updated');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [draggedNoteId, setDraggedNoteId] = useState<string | null>(null);
+  const todayIso = getTodayIso();
+  const [calendarMonth, setCalendarMonth] = useState(() => {
+    const d = new Date();
+    return new Date(d.getFullYear(), d.getMonth(), 1);
+  });
 
   const activeFilterCount = [
     folderFilter !== 'all',
@@ -105,6 +114,37 @@ export function DatabaseView() {
     updateNote(note.id, { status: targetStatus });
   };
 
+  // Calendar grid & dated items index
+  const { calendarCells, itemsByDate, undatedRows } = useMemo(() => {
+    const year = calendarMonth.getFullYear();
+    const month = calendarMonth.getMonth();
+    const first = new Date(year, month, 1);
+    const startOffset = (first.getDay() + 6) % 7;
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const cells: { iso: string; day: number }[] = [];
+    for (let i = 0; i < startOffset; i++) cells.push({ iso: '', day: 0 });
+    for (let d = 1; d <= daysInMonth; d++) {
+      cells.push({
+        iso: `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+        day: d,
+      });
+    }
+
+    const byDate = new Map<string, VaultNote[]>();
+    const undated: VaultNote[] = [];
+    for (const item of rows) {
+      const dateKey = item.dueDate || item.reminderAt?.slice(0, 10) || item.dailyDate;
+      if (dateKey) {
+        const list = byDate.get(dateKey) ?? [];
+        list.push(item);
+        byDate.set(dateKey, list);
+      } else {
+        undated.push(item);
+      }
+    }
+    return { calendarCells: cells, itemsByDate: byDate, undatedRows: undated };
+  }, [calendarMonth, rows]);
+
   return (
     <div className="space-y-4 pb-8">
       {/* Filter, Search & View Switcher Bar */}
@@ -121,6 +161,7 @@ export function DatabaseView() {
                 { id: 'kanban', label: 'Kanban', icon: <Columns3 className="h-3.5 w-3.5" /> },
                 { id: 'table', label: 'Tabelle', icon: <Table2 className="h-3.5 w-3.5" /> },
                 { id: 'gallery', label: 'Galerie', icon: <LayoutGrid className="h-3.5 w-3.5" /> },
+                { id: 'calendar', label: 'Kalender', icon: <CalendarDays className="h-3.5 w-3.5" /> },
               ] as const
             ).map((tab) => (
               <button
@@ -551,6 +592,160 @@ export function DatabaseView() {
               </p>
             </GlassSurface>
           ))}
+        </div>
+      )}
+
+      {/* 4. CALENDAR VIEW */}
+      {layout === 'calendar' && (
+        <div className="space-y-4">
+          <GlassSurface className="rounded-2xl p-4">
+            <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CalendarDays className="h-4 w-4 text-[var(--aether-accent)]" />
+                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  {calendarMonth.toLocaleDateString('de-DE', {
+                    month: 'long',
+                    year: 'numeric',
+                  })}
+                </h3>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const now = new Date();
+                    setCalendarMonth(new Date(now.getFullYear(), now.getMonth(), 1));
+                  }}
+                  className="rounded-lg border border-[var(--aether-border)] px-2.5 py-1 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+                >
+                  Heute
+                </button>
+                <button
+                  type="button"
+                  aria-label="Vorheriger Monat"
+                  onClick={() =>
+                    setCalendarMonth(
+                      new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() - 1, 1)
+                    )
+                  }
+                  className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/60 dark:hover:bg-white/10"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Nächster Monat"
+                  onClick={() =>
+                    setCalendarMonth(
+                      new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 1)
+                    )
+                  }
+                  className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/60 dark:hover:bg-white/10"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-7 gap-1.5 text-center text-[11px] font-medium text-zinc-400 mb-1.5">
+              {['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map((d) => (
+                <div key={d}>{d}</div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-7 gap-1.5">
+              {calendarCells.map((cell, idx) => {
+                if (!cell.iso) {
+                  return <div key={`empty-${idx}`} className="min-h-[92px] rounded-xl bg-transparent" />;
+                }
+                const dayItems = itemsByDate.get(cell.iso) ?? [];
+                const isToday = cell.iso === todayIso;
+                return (
+                  <div
+                    key={cell.iso}
+                    className={`group flex min-h-[92px] flex-col rounded-xl border p-2 transition-colors ${
+                      isToday
+                        ? 'border-[var(--aether-accent)] bg-[var(--aether-accent-soft)]/50'
+                        : 'border-[var(--aether-border)] bg-[var(--aether-surface)]/70 hover:border-zinc-300 dark:hover:border-white/15'
+                    }`}
+                  >
+                    <div className="mb-1 flex items-center justify-between">
+                      <span
+                        className={`text-[11px] tabular-nums ${
+                          isToday
+                            ? 'font-bold text-[var(--aether-accent)]'
+                            : 'font-medium text-zinc-500 dark:text-zinc-400'
+                        }`}
+                      >
+                        {cell.day}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`Neues Objekt am ${cell.iso} anlegen`}
+                        title="Eintrag für diesen Tag erstellen"
+                        onClick={() => {
+                          const created = createNote({
+                            title: `Eintrag ${cell.iso.slice(8, 10)}.${cell.iso.slice(5, 7)}.`,
+                            objectType: typeFilter !== 'all' ? (typeFilter as ObjectType) : 'Aufgabe',
+                            status: 'Aktiv',
+                            dueDate: cell.iso,
+                          });
+                          openNoteInEditor(created.id);
+                        }}
+                        className="rounded p-0.5 text-zinc-400 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-zinc-200/70 dark:hover:bg-white/10 hover:text-zinc-900 dark:hover:text-white transition-all"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                    </div>
+
+                    <div className="space-y-1 overflow-hidden">
+                      {dayItems.slice(0, 3).map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => openNoteInEditor(item.id)}
+                          className="flex w-full items-center gap-1 rounded-md bg-zinc-900/[0.06] dark:bg-white/[0.08] px-1.5 py-0.5 text-left text-[11px] text-zinc-800 dark:text-zinc-100 hover:bg-[var(--aether-accent-soft)] hover:text-[var(--aether-accent)] transition-colors"
+                        >
+                          {item.icon && <span className="shrink-0 text-[10px]">{item.icon}</span>}
+                          <span className="truncate font-medium">{item.title}</span>
+                        </button>
+                      ))}
+                      {dayItems.length > 3 && (
+                        <div className="px-1 text-[10px] text-zinc-400 tabular-nums">
+                          +{dayItems.length - 3} weitere
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </GlassSurface>
+
+          {undatedRows.length > 0 && (
+            <GlassSurface className="rounded-2xl p-4">
+              <div className="mb-2.5 flex items-center justify-between text-xs">
+                <span className="font-semibold text-zinc-700 dark:text-zinc-200">
+                  Ohne Fälligkeitsdatum ({undatedRows.length})
+                </span>
+                <span className="text-zinc-400">Zum Terminieren anklicken</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {undatedRows.slice(0, 12).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => openNoteInEditor(item.id)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--aether-border)] bg-[var(--aether-surface)] px-2.5 py-1.5 text-xs text-zinc-700 dark:text-zinc-200 hover:border-[var(--aether-accent)]/50 transition-colors"
+                  >
+                    {item.icon && <span>{item.icon}</span>}
+                    <span className="max-w-[180px] truncate font-medium">{item.title}</span>
+                    <span className="text-[10px] text-zinc-400">{item.objectType}</span>
+                  </button>
+                ))}
+              </div>
+            </GlassSurface>
+          )}
         </div>
       )}
     </div>

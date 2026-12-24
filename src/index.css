@@ -17,7 +17,13 @@
     --aether-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 4px 16px rgba(15, 23, 42, 0.03);
     --aether-text: #18181B;
     --aether-text-muted: #71717A;
+    --aether-ink: #18181B;
+    --aether-muted: #71717A;
     --aether-accent: #2563EB;
+    --aether-accent-soft: rgba(37, 99, 235, 0.12);
+    --aether-accent-contrast: #FFFFFF;
+    --aether-editor-font-size: 15px;
+    --aether-editor-max-width: 720px;
   }
 
   .dark {
@@ -32,7 +38,72 @@
     --aether-shadow: 0 1px 2px rgba(0, 0, 0, 0.24), 0 8px 24px rgba(0, 0, 0, 0.18);
     --aether-text: #F4F4F5;
     --aether-text-muted: #A1A1AA;
+    --aether-ink: #F4F4F5;
+    --aether-muted: #A1A1AA;
     --aether-accent: #38BDF8;
+    --aether-accent-soft: rgba(56, 189, 248, 0.15);
+    --aether-accent-contrast: #09090B;
+  }
+
+  /* Unified CI Accent Palettes */
+  :root[data-accent="graphite"] {
+    --aether-accent: #27272A;
+    --aether-accent-soft: rgba(39, 39, 42, 0.10);
+    --aether-accent-contrast: #FFFFFF;
+  }
+  .dark[data-accent="graphite"] {
+    --aether-accent: #E4E4E7;
+    --aether-accent-soft: rgba(228, 228, 231, 0.14);
+    --aether-accent-contrast: #09090B;
+  }
+
+  :root[data-accent="emerald"] {
+    --aether-accent: #059669;
+    --aether-accent-soft: rgba(5, 150, 105, 0.12);
+    --aether-accent-contrast: #FFFFFF;
+  }
+  .dark[data-accent="emerald"] {
+    --aether-accent: #34D399;
+    --aether-accent-soft: rgba(52, 211, 153, 0.15);
+    --aether-accent-contrast: #09090B;
+  }
+
+  :root[data-accent="amber"] {
+    --aether-accent: #D97706;
+    --aether-accent-soft: rgba(217, 119, 6, 0.12);
+    --aether-accent-contrast: #FFFFFF;
+  }
+  .dark[data-accent="amber"] {
+    --aether-accent: #FBBF24;
+    --aether-accent-soft: rgba(251, 191, 36, 0.15);
+    --aether-accent-contrast: #09090B;
+  }
+
+  /* Editor Typography & Reading Width Preferences */
+  :root[data-editor-size="compact"] {
+    --aether-editor-font-size: 13.5px;
+  }
+  :root[data-editor-size="normal"] {
+    --aether-editor-font-size: 15px;
+  }
+  :root[data-editor-size="large"] {
+    --aether-editor-font-size: 17px;
+  }
+
+  :root[data-editor-width="focused"] {
+    --aether-editor-max-width: 720px;
+  }
+  :root[data-editor-width="wide"] {
+    --aether-editor-max-width: 1024px;
+  }
+
+  :root[data-reduced-motion="true"] *,
+  :root[data-reduced-motion="true"] *::before,
+  :root[data-reduced-motion="true"] *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 
   html,
@@ -173,4 +244,31 @@
 
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(113, 113, 122, 0.45);
+}
+
+/* Clean Digital Paper Print / Save-as-PDF Stylesheet */
+@media print {
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  aside,
+  header,
+  nav,
+  [data-no-print="true"] {
+    display: none !important;
+  }
+
+  [data-print-paper="true"] {
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+    padding: 0 !important;
+  }
 }

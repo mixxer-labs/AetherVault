@@ -257,7 +257,7 @@ export function P2PSyncModal() {
     <AnimatePresence>
       {p2pModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4"
           onClick={() => setP2pModalOpen(false)}
         >
           <motion.div

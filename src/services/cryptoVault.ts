@@ -1,8 +1,15 @@
+import {
+  MAX_PBKDF2_ITERATIONS,
+  MIN_PBKDF2_ITERATIONS,
+  validateEncryptedEnvelope,
+} from './vaultValidator';
+
 /**
- * Echte lokale Web-Crypto-Implementierung für Aether Vault:
- * - PBKDF2 (SHA-256, 300.000 Iterationen, 16-Byte-Salt)
+ * Gehärtete lokale Web-Crypto-Implementierung für Aether Vault:
+ * - PBKDF2 (SHA-256, 300.000 Iterationen, 16-Byte-Salt, harte Bounds gegen Downgrade/DoS)
  * - AES-256-GCM mit frischem 96-Bit-IV je Schreibvorgang
- * - Kryptografische 12-Wörter-Recovery-Phrase
+ * - Verzerrungsfreie 12-Wörter-Recovery-Phrase (Rejection Sampling) + SHA-256-Hash-Prüfung
+ * - Konstantzeit-Vergleich für Tokens & Prüfsummen
  * - Signal-ähnliche Sicherheitsnummer + 6-Emoji-Prüfsumme aus SHA-256
  */
 
@@ -52,6 +59,9 @@ export function bytesToHex(bytes: Uint8Array): string {
 
 export function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
   const clean = hex.trim();
+  if (clean.length === 0 || clean.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(clean)) {
+    throw new Error('Ungültige Hex-Zeichenkette.');
+  }
   const buffer = new ArrayBuffer(clean.length / 2);
   const out = new Uint8Array(buffer);
   for (let i = 0; i < out.length; i++) {
@@ -96,17 +106,57 @@ export function randomBytes(length: number): Uint8Array<ArrayBuffer> {
   return arr;
 }
 
+/**
+ * Konstantzeit-Vergleich für Tokens und Hashes (schützt gegen Timing-Seitenkanäle).
+ */
+export function constantTimeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ba = enc.encode(a);
+  const bb = enc.encode(b);
+  const maxLen = Math.max(ba.length, bb.length);
+  let diff = ba.length ^ bb.length;
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (ba[i] ?? 0) ^ (bb[i] ?? 0);
+  }
+  return diff === 0;
+}
+
 export function generateSaltHex(): string {
   return bytesToHex(randomBytes(16));
 }
 
 export function generateBearerToken(): string {
-  return `aether_loc_${bytesToHex(randomBytes(18))}`;
+  return `aether_loc_${bytesToHex(randomBytes(24))}`;
 }
 
+/**
+ * Erzeugt 12 Wörter mittels unverzerrtem Rejection Sampling aus CSPRNG.
+ */
 export function generateRecoveryPhrase(): string[] {
-  const entropy = randomBytes(12);
-  return Array.from(entropy).map((b) => RECOVERY_WORDLIST[b % RECOVERY_WORDLIST.length]);
+  const count = 12;
+  const listLen = RECOVERY_WORDLIST.length;
+  const maxUnbiased = Math.floor(0x100000000 / listLen) * listLen;
+  const result: string[] = [];
+  const buf = new Uint32Array(1);
+
+  while (result.length < count) {
+    globalThis.crypto.getRandomValues(buf);
+    if (buf[0] < maxUnbiased) {
+      result.push(RECOVERY_WORDLIST[buf[0] % listLen]);
+    }
+  }
+  return result;
+}
+
+/**
+ * Berechnet einen gesalzenen SHA-256-Hash der 12 Recovery-Wörter,
+ * sodass die Wörter selbst NIEMALS im Klartext lokal gespeichert werden.
+ */
+export async function hashRecoveryPhrase(words: string[], saltHex: string): Promise<string> {
+  const normalized = words.map((w) => w.trim().toLowerCase()).join(' ');
+  const payload = new TextEncoder().encode(`aether-recovery-v1::${saltHex}::${normalized}`);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', payload);
+  return bytesToHex(new Uint8Array(digest));
 }
 
 export async function deriveAesKey(
@@ -114,6 +164,13 @@ export async function deriveAesKey(
   saltHex: string,
   iterations = PBKDF2_ITERATIONS
 ): Promise<CryptoKey> {
+  if (
+    !Number.isInteger(iterations) ||
+    iterations < MIN_PBKDF2_ITERATIONS ||
+    iterations > MAX_PBKDF2_ITERATIONS
+  ) {
+    throw new Error('PBKDF2-Iterationen liegen außerhalb des zulässigen Sicherheitsbereichs.');
+  }
   const enc = new TextEncoder();
   const baseKey = await globalThis.crypto.subtle.importKey(
     'raw',
@@ -165,8 +222,12 @@ export async function decryptPayloadWithKey(
   envelope: EncryptedEnvelope,
   key: CryptoKey
 ): Promise<string> {
-  const iv = hexToBytes(envelope.ivHex);
-  const ciphertext = base64ToBytes(envelope.ciphertextBase64);
+  const checked = validateEncryptedEnvelope(envelope);
+  if (!checked.ok) {
+    throw new Error(checked.error);
+  }
+  const iv = hexToBytes(checked.envelope.ivHex);
+  const ciphertext = base64ToBytes(checked.envelope.ciphertextBase64);
   const plainBuffer = await globalThis.crypto.subtle.decrypt(
     { name: 'AES-GCM', iv },
     key,
@@ -190,8 +251,16 @@ export async function decryptWithPassphrase(
   envelope: EncryptedEnvelope,
   passphrase: string
 ): Promise<string> {
-  const key = await deriveAesKey(passphrase, envelope.saltHex, envelope.iterations);
-  return decryptPayloadWithKey(envelope, key);
+  const checked = validateEncryptedEnvelope(envelope);
+  if (!checked.ok) {
+    throw new Error(checked.error);
+  }
+  const key = await deriveAesKey(
+    passphrase,
+    checked.envelope.saltHex,
+    checked.envelope.iterations
+  );
+  return decryptPayloadWithKey(checked.envelope, key);
 }
 
 export interface DeviceFingerprint {
@@ -201,7 +270,7 @@ export interface DeviceFingerprint {
 }
 
 /**
- * Erzeugt aus einem lokalen ECDSA/ECDH-Schlüssel (oder Seed) eine
+ * Erzeugt aus einem lokalen ECDH-Schlüssel (oder Seed) eine
  * Signal-ähnliche Sicherheitsnummer (6 Gruppen à 5 Ziffern) + 6 Emojis.
  */
 export async function generateDeviceIdentityFingerprint(

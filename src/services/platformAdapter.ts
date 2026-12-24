@@ -4,19 +4,27 @@ import {
   encryptPayloadWithKey,
   type EncryptedEnvelope,
 } from './cryptoVault';
+import { validateLoopbackUrl } from './vaultValidator';
 
 /**
- * Tauri-2-Ready Plattform-Abstraktion:
+ * Tauri-2-Ready Plattform-Abstraktion (gehärtet):
  * Alle Speicher-, Krypto-, P2P-, MCP-Transport- und Benachrichtigungszugriffe laufen
  * über dieses Interface. Später kann ein nativer `TauriRustAdapter` (Windows, macOS,
  * Linux AppImage/Flatpak/Deb/RPM/Arch, Android, iOS) ohne UI-Änderungen eingehängt werden.
  */
+
+export interface StorageStats {
+  estimatedBytes: number;
+  quotaBytes: number | null;
+  backend: 'IndexedDB' | 'localStorage' | 'Memory';
+}
 
 export interface PlatformStorageAdapter {
   getItem<T>(key: string): Promise<T | null>;
   setItem<T>(key: string, value: T): Promise<void>;
   removeItem(key: string): Promise<void>;
   clearAll(): Promise<void>;
+  getStorageStats(): Promise<StorageStats>;
 }
 
 export interface PlatformCryptoAdapter {
@@ -56,30 +64,48 @@ const DB_NAME = 'aether-vault-local-db';
 const DB_VERSION = 1;
 const STORE_NAME = 'kv_vault';
 
-function openVaultDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (typeof indexedDB === 'undefined') {
-      reject(new Error('IndexedDB nicht verfügbar'));
-      return;
-    }
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error('IndexedDB Fehler'));
-  });
-}
-
 class IndexedDbStorageAdapter implements PlatformStorageAdapter {
   private memoryFallback = new Map<string, unknown>();
+  private dbPromise: Promise<IDBDatabase> | null = null;
+  private activeBackend: StorageStats['backend'] = 'IndexedDB';
+
+  private getDb(): Promise<IDBDatabase> {
+    if (this.dbPromise) return this.dbPromise;
+    this.dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') {
+        reject(new Error('IndexedDB nicht verfügbar'));
+        return;
+      }
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME);
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          db.close();
+          this.dbPromise = null;
+        };
+        db.onclose = () => {
+          this.dbPromise = null;
+        };
+        this.activeBackend = 'IndexedDB';
+        resolve(db);
+      };
+      req.onerror = () => {
+        this.dbPromise = null;
+        reject(req.error ?? new Error('IndexedDB Fehler'));
+      };
+    });
+    return this.dbPromise;
+  }
 
   async getItem<T>(key: string): Promise<T | null> {
     try {
-      const db = await openVaultDb();
+      const db = await this.getDb();
       return await new Promise<T | null>((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readonly');
         const store = tx.objectStore(STORE_NAME);
@@ -90,8 +116,10 @@ class IndexedDbStorageAdapter implements PlatformStorageAdapter {
     } catch {
       try {
         const raw = localStorage.getItem(`aether:${key}`);
+        this.activeBackend = 'localStorage';
         return raw ? (JSON.parse(raw) as T) : ((this.memoryFallback.get(key) as T) ?? null);
       } catch {
+        this.activeBackend = 'Memory';
         return (this.memoryFallback.get(key) as T) ?? null;
       }
     }
@@ -100,7 +128,7 @@ class IndexedDbStorageAdapter implements PlatformStorageAdapter {
   async setItem<T>(key: string, value: T): Promise<void> {
     this.memoryFallback.set(key, value);
     try {
-      const db = await openVaultDb();
+      const db = await this.getDb();
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite');
         const store = tx.objectStore(STORE_NAME);
@@ -111,8 +139,9 @@ class IndexedDbStorageAdapter implements PlatformStorageAdapter {
     } catch {
       try {
         localStorage.setItem(`aether:${key}`, JSON.stringify(value));
+        this.activeBackend = 'localStorage';
       } catch {
-        // Fallback already in memoryFallback
+        this.activeBackend = 'Memory';
       }
     }
   }
@@ -120,7 +149,7 @@ class IndexedDbStorageAdapter implements PlatformStorageAdapter {
   async removeItem(key: string): Promise<void> {
     this.memoryFallback.delete(key);
     try {
-      const db = await openVaultDb();
+      const db = await this.getDb();
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite');
         tx.objectStore(STORE_NAME).delete(key);
@@ -139,7 +168,7 @@ class IndexedDbStorageAdapter implements PlatformStorageAdapter {
   async clearAll(): Promise<void> {
     this.memoryFallback.clear();
     try {
-      const db = await openVaultDb();
+      const db = await this.getDb();
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite');
         tx.objectStore(STORE_NAME).clear();
@@ -149,6 +178,44 @@ class IndexedDbStorageAdapter implements PlatformStorageAdapter {
     } catch {
       // ignore
     }
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('aether:')) keysToRemove.push(k);
+      }
+      for (const k of keysToRemove) localStorage.removeItem(k);
+    } catch {
+      // ignore
+    }
+  }
+
+  async getStorageStats(): Promise<StorageStats> {
+    let estimatedBytes = 0;
+    let quotaBytes: number | null = null;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+        const est = await navigator.storage.estimate();
+        if (typeof est.usage === 'number') estimatedBytes = est.usage;
+        if (typeof est.quota === 'number') quotaBytes = est.quota;
+      }
+    } catch {
+      // fallback below
+    }
+    if (estimatedBytes === 0) {
+      for (const val of this.memoryFallback.values()) {
+        try {
+          estimatedBytes += new TextEncoder().encode(JSON.stringify(val)).byteLength;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return {
+      estimatedBytes,
+      quotaBytes,
+      backend: this.activeBackend,
+    };
   }
 }
 
@@ -175,23 +242,20 @@ export class WebPlatformAdapter implements PlatformAdapter {
     transportMode: 'browser-in-process',
     localEndpointHint: 'http://127.0.0.1:3847/mcp',
     async testLocalLoopback(url: string) {
-      // Strikte Zero-Cloud-Prüfung: Nur 127.0.0.1 oder localhost erlaubt!
-      let parsed: URL;
-      try {
-        parsed = new URL(url);
-      } catch {
-        return { ok: false, detail: 'Ungültige URL.' };
-      }
-      if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') {
-        return {
-          ok: false,
-          detail: 'Aus Datenschutzgründen sind ausschließlich lokale Loopback-Adressen (127.0.0.1 / localhost) erlaubt.',
-        };
+      const validated = validateLoopbackUrl(url);
+      if (!validated.ok) {
+        return { ok: false, detail: validated.error };
       }
       try {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 2500);
-        const res = await fetch(url, { method: 'GET', signal: controller.signal });
+        const res = await fetch(validated.normalized, {
+          method: 'GET',
+          signal: controller.signal,
+          redirect: 'error',
+          credentials: 'omit',
+          cache: 'no-store',
+        });
         clearTimeout(timeout);
         return {
           ok: res.ok,
@@ -204,7 +268,7 @@ export class WebPlatformAdapter implements PlatformAdapter {
         return {
           ok: false,
           detail:
-            'Kein lokaler Dienst auf diesem Port erreichbar (oder CORS nicht aktiviert). Starte z. B. Ollama mit OLLAMA_ORIGINS="*".',
+            'Kein lokaler Dienst auf diesem Port erreichbar (oder Redirect/CORS blockiert). Starte z. B. Ollama lokal mit OLLAMA_ORIGINS="*".',
         };
       }
     },

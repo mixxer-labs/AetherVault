@@ -7,6 +7,20 @@ import type {
   ObjectType,
   VaultNote,
 } from '../types';
+import {
+  clampString,
+  isSafeSketchDataUrl,
+  isValidIsoDate,
+  isValidIsoDateTime,
+  MAX_SNAPSHOT_BYTES,
+  MAX_TITLE_LENGTH,
+  sanitizeEnum,
+  sanitizeTagList,
+  VALID_PRIORITIES,
+  VALID_STATUSES,
+  VALID_TINTS,
+  VALID_OBJECT_TYPES,
+} from './vaultValidator';
 
 /**
  * Verlustfreier Codec zwischen strukturierten Aether-Blöcken und
@@ -153,15 +167,18 @@ export function noteToMarkdown(note: VaultNote, folderName = 'Alltag'): string {
     '---',
     `id: "${note.id}"`,
     `title: "${note.title.replace(/"/g, '\\"')}"`,
-    `folder: "${folderName}"`,
+  ];
+  if (note.icon) fm.push(`icon: "${note.icon.replace(/"/g, '\\"')}"`);
+  fm.push(
+    `folder: "${folderName.replace(/"/g, '\\"')}"`,
     `type: "${note.objectType}"`,
     `status: "${note.status}"`,
     `priority: "${note.priority}"`,
     `pinned: ${note.pinned}`,
     `tint: "${note.tint}"`,
     `aiBlinded: ${note.aiBlinded}`,
-    `tags: [${note.tags.map((t) => `"${t}"`).join(', ')}]`,
-  ];
+    `tags: [${note.tags.map((t) => `"${t.replace(/"/g, '\\"')}"`).join(', ')}]`
+  );
   if (note.dueDate) fm.push(`dueDate: "${note.dueDate}"`);
   if (note.reminderAt) fm.push(`reminderAt: "${note.reminderAt}"`);
   if (note.dailyDate) fm.push(`dailyDate: "${note.dailyDate}"`);
@@ -302,15 +319,18 @@ export function markdownToBlocks(markdown: string): NoteBlock[] {
       continue;
     }
 
-    // Sketch image
-    const sketchMatch = line.match(/^!\[Skizze\]\((data:image\/[^)]*)\)$/);
+    // Sketch image (strictly validated raster data URLs — blocks SVG XSS)
+    const sketchMatch = line.match(/^!\[Skizze\]\(([^)]*)\)$/);
     if (sketchMatch) {
-      blocks.push({
-        id: nextParsedId(),
-        type: 'sketch',
-        content: 'Skizze',
-        sketchDataUrl: sketchMatch[1],
-      });
+      const candidateUrl = sketchMatch[1].trim();
+      if (isSafeSketchDataUrl(candidateUrl)) {
+        blocks.push({
+          id: nextParsedId(),
+          type: 'sketch',
+          content: 'Skizze',
+          sketchDataUrl: candidateUrl,
+        });
+      }
       i += 1;
       continue;
     }
@@ -406,28 +426,38 @@ export function parseMarkdownNote(
 
   const unquote = (s?: string) => (s ? s.replace(/^"(.*)"$/, '$1').replace(/\\"/g, '"') : '');
   const tagsRaw = meta.tags ?? '[]';
-  const tags = tagsRaw
-    .replace(/^\[|\]$/g, '')
-    .split(',')
-    .map((t) => unquote(t.trim()))
-    .filter(Boolean);
+  const tags = sanitizeTagList(
+    tagsRaw
+      .replace(/^\[|\]$/g, '')
+      .split(',')
+      .map((t) => unquote(t.trim()))
+      .filter(Boolean)
+  );
+
+  const dueDateRaw = unquote(meta.dueDate);
+  const reminderAtRaw = unquote(meta.reminderAt);
+  const dailyDateRaw = unquote(meta.dailyDate);
+  const iconRaw = unquote(meta.icon).trim();
 
   const now = Date.now();
   return {
-    id: unquote(meta.id) || `note_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-    title: unquote(meta.title) || 'Importierte Notiz',
+    id:
+      clampString(unquote(meta.id), 100, '').trim() ||
+      `note_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    title: clampString(unquote(meta.title), MAX_TITLE_LENGTH, '').trim() || 'Importierte Notiz',
+    icon: iconRaw ? iconRaw.slice(0, 8) : undefined,
     folderId: defaultFolderId,
-    objectType: (unquote(meta.type) as ObjectType) || 'Notiz',
-    status: (unquote(meta.status) as NoteStatus) || 'Aktiv',
-    priority: (unquote(meta.priority) as NotePriority) || 'Mittel',
+    objectType: sanitizeEnum<ObjectType>(unquote(meta.type), VALID_OBJECT_TYPES, 'Notiz'),
+    status: sanitizeEnum<NoteStatus>(unquote(meta.status), VALID_STATUSES, 'Aktiv'),
+    priority: sanitizeEnum<NotePriority>(unquote(meta.priority), VALID_PRIORITIES, 'Mittel'),
     pinned: meta.pinned === 'true',
-    tint: (unquote(meta.tint) as CardTint) || 'neutral',
+    tint: sanitizeEnum<CardTint>(unquote(meta.tint), VALID_TINTS, 'neutral'),
     aiBlinded: meta.aiBlinded === 'true',
     tags,
-    dueDate: unquote(meta.dueDate) || undefined,
-    reminderAt: unquote(meta.reminderAt) || undefined,
-    dailyDate: unquote(meta.dailyDate) || undefined,
-    isDailyNote: Boolean(unquote(meta.dailyDate)),
+    dueDate: isValidIsoDate(dueDateRaw) ? dueDateRaw : undefined,
+    reminderAt: isValidIsoDateTime(reminderAtRaw) ? reminderAtRaw : undefined,
+    dailyDate: isValidIsoDate(dailyDateRaw) ? dailyDateRaw : undefined,
+    isDailyNote: isValidIsoDate(dailyDateRaw),
     blocks: markdownToBlocks(body),
     createdAt: now,
     updatedAt: meta.updatedAt ? Date.parse(unquote(meta.updatedAt)) || now : now,
@@ -452,11 +482,16 @@ export function importMarkdownBundle(
   bundleText: string,
   defaultFolderId = 'folder-alltag'
 ): VaultNote[] {
-  const parts = bundleText.includes('============================================================')
-    ? bundleText.split('============================================================')
-    : [bundleText];
+  if (typeof bundleText !== 'string' || bundleText.length === 0) return [];
+  const boundedText =
+    bundleText.length > MAX_SNAPSHOT_BYTES ? bundleText.slice(0, MAX_SNAPSHOT_BYTES) : bundleText;
+
+  const parts = boundedText.includes('============================================================')
+    ? boundedText.split('============================================================')
+    : [boundedText];
 
   return parts
+    .slice(0, 500)
     .map((part) => part.replace(/^<!-- AETHER_FILE:.*?-->\s*/m, '').trim())
     .filter(Boolean)
     .map((md) => {

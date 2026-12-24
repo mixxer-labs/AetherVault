@@ -227,7 +227,7 @@ export function McpAgentHubModal() {
     <AnimatePresence>
       {mcpModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4"
           onClick={() => setMcpModalOpen(false)}
         >
           <motion.div
