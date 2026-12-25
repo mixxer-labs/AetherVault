@@ -71,6 +71,7 @@ import {
   noteToMarkdown,
 } from '../services/markdownCodec';
 import { computeNoteMetrics } from '../utils/noteStats';
+import { findRelatedNotes, suggestSmartTags } from '../utils/knowledgePulse';
 import { SPRING_BOUNCY, SPRING_FLUID, SPRING_SNAPPY } from '../utils/motion';
 import {
   canRedo,
@@ -84,6 +85,7 @@ import {
 } from '../utils/undoStack';
 import { isSafeSketchDataUrl } from '../services/vaultValidator';
 import { renderFormattedInline } from '../utils/inlineFormat';
+import { formatRelativeTimeDe, getTintVisualTokens } from '../utils/consumerFormat';
 import { GlassSurface } from './GlassSurface';
 
 interface SlashItem {
@@ -365,9 +367,14 @@ function SketchCanvasBlock({
 interface BlockEditorProps {
   note: VaultNote;
   compactHeader?: boolean;
+  seamless?: boolean;
 }
 
-export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
+export function BlockEditor({
+  note,
+  compactHeader = false,
+  seamless = false,
+}: BlockEditorProps) {
   const {
     folders,
     notes,
@@ -924,6 +931,23 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
     });
   }, [notes, note.id, note.title, backlinks]);
 
+  const relatedMatches = useMemo(() => findRelatedNotes(note, notes, 3), [note, notes]);
+  const smartTagSuggestions = useMemo(() => suggestSmartTags(note, notes, 3), [note, notes]);
+
+  const appendWikilinkToNote = (targetTitle: string) => {
+    updateNote(note.id, {
+      blocks: [
+        ...note.blocks,
+        {
+          id: `rel_${Date.now().toString(36)}`,
+          type: 'paragraph',
+          content: `Siehe auch: [[${targetTitle}]]`,
+        },
+      ],
+    });
+    pushToast('Verknüpft', `[[${targetTitle}]] wurde ergänzt.`, 'success');
+  };
+
   const addTag = () => {
     const clean = newTagInput.trim().replace(/^#/, '').toLowerCase();
     if (!clean) return;
@@ -936,40 +960,54 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
   // Numbered list index computation
   let numberedCounter = 0;
 
+  const tintTokens = getTintVisualTokens(note.tint);
+
   return (
-    <div className="flex h-full min-h-0 flex-1 gap-4">
+    <div className={`flex h-full min-h-0 flex-1 ${seamless ? '' : 'gap-4'}`}>
       {/* Main Distraction-Free Paper Writing Surface */}
       <div
         data-print-paper="true"
-        className="flex min-w-0 flex-1 flex-col rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--aether-editor-bg)] overflow-hidden"
+        className={`relative flex min-w-0 flex-1 flex-col bg-[var(--aether-editor-bg)] overflow-hidden ${
+          seamless
+            ? ''
+            : 'rounded-2xl border border-[var(--aether-border)] shadow-xs'
+        }`}
       >
-        {/* Quiet Top Editor Action Bar */}
+        {/* Whisper-subtle Tint Strip for Colored Notes */}
+        {note.tint !== 'neutral' && (
+          <div className={`h-[2.5px] w-full shrink-0 ${tintTokens.topStrip}`} aria-hidden="true" />
+        )}
+
+        {/* Calm, Uncluttered Top Editor Bar */}
         <div
           data-no-print="true"
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200/70 dark:border-white/[0.06] px-4 py-2 text-xs"
+          className="flex items-center justify-between gap-2 border-b border-[var(--aether-hairline)] px-4 sm:px-6 py-2.5 text-xs"
         >
-          <div className="flex items-center gap-1.5 text-zinc-500 dark:text-zinc-400">
-            <span>{folders.find((f) => f.id === note.folderId)?.name ?? 'Alltag'}</span>
+          <div className="flex min-w-0 items-center gap-1.5 text-zinc-500 dark:text-zinc-400">
+            <span className="truncate font-medium">
+              {folders.find((f) => f.id === note.folderId)?.name ?? 'Alltag'}
+            </span>
             {!compactHeader && (
               <>
-                <span aria-hidden="true">/</span>
-                <span className="font-medium text-zinc-700 dark:text-zinc-200">{note.objectType}</span>
+                <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-600">/</span>
+                <span className="truncate text-zinc-700 dark:text-zinc-200">{note.objectType}</span>
               </>
             )}
             {note.aiBlinded && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-1 text-rose-500 dark:text-rose-400 font-medium">
+                <span className="inline-flex shrink-0 items-center gap-1 text-rose-500 dark:text-rose-400 font-medium">
                   <ShieldAlert className="h-3.5 w-3.5" />
-                  KI-Privat
+                  Privat
                 </span>
               </>
             )}
           </div>
 
-          <div className="flex items-center gap-0.5">
-            {(canUndo(blockHistory) || canRedo(blockHistory)) && !readMode && (
-              <div className="mr-1 flex items-center gap-0.5 border-r border-zinc-200/70 dark:border-white/[0.08] pr-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Undo / Redo (only shown when active history exists) */}
+            {(canUndo(blockHistory) || canRedo(blockHistory)) && !readMode && !compactHeader && (
+              <div className="mr-0.5 flex items-center gap-0.5 border-r border-[var(--aether-border)] pr-1.5">
                 <button
                   type="button"
                   onClick={handleUndo}
@@ -993,9 +1031,8 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
               </div>
             )}
 
-            <motion.button
-              whileTap={{ scale: 0.96 }}
-              transition={SPRING_SNAPPY}
+            {/* Intuitive Segmented Schreiben / Lesen Toggle */}
+            <button
               type="button"
               data-testid="toggle-read-mode"
               onClick={() => {
@@ -1006,96 +1043,95 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
               }}
               aria-pressed={readMode}
               aria-label={readMode ? 'In Schreibmodus wechseln' : 'In Lesemodus wechseln'}
-              title={readMode ? 'Schreiben' : 'Lesen (formatierte Ansicht)'}
-              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 transition-colors ${
+              title={readMode ? 'Schreibmodus aktivieren' : 'Lesemodus aktivieren'}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 font-medium transition-colors whitespace-nowrap ${
                 readMode
-                  ? 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent)] font-medium'
-                  : 'text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] hover:text-zinc-800 dark:hover:text-zinc-200'
+                  ? 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent)]'
+                  : 'border border-[var(--aether-border)] bg-[var(--aether-surface)] text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
               }`}
             >
               {readMode ? <PenLine className="h-3.5 w-3.5" /> : <BookOpen className="h-3.5 w-3.5" />}
-              {!compactHeader && (
-                <span className="hidden sm:inline">{readMode ? 'Schreiben' : 'Lesen'}</span>
-              )}
-            </motion.button>
+              <span>{readMode ? 'Schreiben' : 'Lesen'}</span>
+            </button>
 
             <motion.button
-              whileTap={{ scale: 0.96 }}
+              whileTap={{ scale: 0.94 }}
               transition={SPRING_SNAPPY}
               type="button"
               onClick={() => updateNote(note.id, { pinned: !note.pinned })}
               aria-label={note.pinned ? 'Notiz lösen' : 'Notiz anpinnen'}
-              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 transition-colors ${
+              title={note.pinned ? 'Angepinnt (lösen)' : 'Notiz anpinnen'}
+              className={`inline-flex items-center justify-center rounded-xl p-1.5 transition-colors ${
                 note.pinned
-                  ? 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent)]'
-                  : 'text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] hover:text-zinc-800 dark:hover:text-zinc-200'
+                  ? 'bg-amber-500/12 text-amber-500'
+                  : 'text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] hover:text-zinc-900 dark:hover:text-zinc-100'
               }`}
             >
               <Pin className="h-3.5 w-3.5" />
-              {!compactHeader && <span className="hidden sm:inline">{note.pinned ? 'Angepinnt' : 'Pinnen'}</span>}
             </motion.button>
 
             <motion.button
-              whileTap={{ scale: 0.96 }}
+              whileTap={{ scale: 0.94 }}
               transition={SPRING_SNAPPY}
               type="button"
               onClick={() => setPropsOpen((v) => !v)}
               aria-expanded={propsOpen}
               aria-label="Eigenschaften umschalten"
-              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 transition-colors ${
+              title="Eigenschaften & Details"
+              className={`inline-flex items-center gap-1.5 rounded-xl px-2 py-1.5 transition-colors ${
                 propsOpen
-                  ? 'bg-zinc-900/10 dark:bg-white/10 text-zinc-900 dark:text-white'
-                  : 'text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] hover:text-zinc-800 dark:hover:text-zinc-200'
+                  ? 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent)] font-medium'
+                  : 'text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] hover:text-zinc-900 dark:hover:text-zinc-100'
               }`}
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
-              {!compactHeader && <span className="hidden sm:inline">Eigenschaften</span>}
-            </motion.button>
-
-            <motion.button
-              whileTap={{ scale: 0.96 }}
-              transition={SPRING_SNAPPY}
-              type="button"
-              onClick={() => setVersionDrawerNoteId(note.id)}
-              aria-label="Zeitmaschine öffnen"
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
-            >
-              <Clock className="h-3.5 w-3.5" />
-              {!compactHeader && <span className="hidden md:inline">Zeitmaschine</span>}
-              {note.versions.length > 0 && (
-                <span className="tabular-nums text-[11px] text-zinc-400">({note.versions.length})</span>
-              )}
+              {!compactHeader && <span className="hidden lg:inline">Details</span>}
             </motion.button>
 
             {!compactHeader && (
               <>
                 <motion.button
-                  whileTap={{ scale: 0.96 }}
+                  whileTap={{ scale: 0.94 }}
+                  transition={SPRING_SNAPPY}
+                  type="button"
+                  onClick={() => setVersionDrawerNoteId(note.id)}
+                  aria-label="Zeitmaschine öffnen"
+                  title="Verlauf & Versionen"
+                  className="hidden xl:inline-flex items-center gap-1 rounded-xl px-2 py-1.5 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
+                >
+                  <Clock className="h-3.5 w-3.5" />
+                  {note.versions.length > 0 && (
+                    <span className="tabular-nums text-[11px]">{note.versions.length}</span>
+                  )}
+                </motion.button>
+
+                <motion.button
+                  whileTap={{ scale: 0.94 }}
                   transition={SPRING_SNAPPY}
                   type="button"
                   onClick={() => setOutlineOpen((v) => !v)}
                   aria-label="Dokument-Gliederung umschalten"
-                  className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 transition-colors ${
+                  title="Gliederung"
+                  className={`hidden xl:inline-flex items-center justify-center rounded-xl p-1.5 transition-colors ${
                     outlineOpen
-                      ? 'bg-zinc-900/10 dark:bg-white/10 text-zinc-900 dark:text-white'
-                      : 'text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] hover:text-zinc-800 dark:hover:text-zinc-200'
+                      ? 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent)]'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] hover:text-zinc-900 dark:hover:text-zinc-100'
                   }`}
                 >
                   <ListTree className="h-3.5 w-3.5" />
-                  <span className="hidden lg:inline">Gliederung</span>
                 </motion.button>
 
                 <motion.button
-                  whileTap={{ scale: 0.96 }}
+                  whileTap={{ scale: 0.94 }}
                   transition={SPRING_SNAPPY}
                   type="button"
                   onClick={() => setFocusMode(!focusMode)}
                   aria-label={focusMode ? 'Fokus-Modus beenden' : 'Fokus-Modus aktivieren'}
                   title="Fokus-Modus (Cmd/Ctrl + .)"
-                  className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 transition-colors ${
+                  className={`inline-flex items-center justify-center rounded-xl p-1.5 transition-colors ${
                     focusMode
-                      ? 'bg-zinc-900/10 dark:bg-white/10 text-zinc-900 dark:text-white'
-                      : 'text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] hover:text-zinc-800 dark:hover:text-zinc-200'
+                      ? 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent)]'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] hover:text-zinc-900 dark:hover:text-zinc-100'
                   }`}
                 >
                   {focusMode ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
@@ -1109,7 +1145,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                 onClick={() => setMoreMenuOpen((v) => !v)}
                 aria-label="Weitere Notiz-Aktionen"
                 aria-expanded={moreMenuOpen}
-                className="rounded-lg p-1.5 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
+                className="rounded-xl p-1.5 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
               >
                 <MoreHorizontal className="h-4 w-4" />
               </button>
@@ -1126,51 +1162,50 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={{ opacity: 0, y: 4, scale: 0.98 }}
                       transition={SPRING_SNAPPY}
-                      className="absolute right-0 top-9 z-40 w-52"
+                      className="absolute right-0 top-9 z-40 w-56"
                     >
-                      <GlassSurface strong className="rounded-xl p-1.5 shadow-xl text-xs">
+                      <GlassSurface strong className="rounded-2xl p-1.5 shadow-2xl text-xs">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setVersionDrawerNoteId(note.id);
+                            setMoreMenuOpen(false);
+                          }}
+                          className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
+                        >
+                          <span className="flex items-center gap-2">
+                            <Clock className="h-3.5 w-3.5 text-zinc-400" />
+                            Verlauf &amp; Versionen
+                          </span>
+                          {note.versions.length > 0 && (
+                            <span className="text-[11px] text-zinc-400 tabular-nums">
+                              {note.versions.length}
+                            </span>
+                          )}
+                        </button>
+                        {!compactHeader && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOutlineOpen((v) => !v);
+                              setMoreMenuOpen(false);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
+                          >
+                            <ListTree className="h-3.5 w-3.5 text-zinc-400" />
+                            {outlineOpen ? 'Gliederung ausblenden' : 'Gliederung anzeigen'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
                             duplicateNote(note.id);
                             setMoreMenuOpen(false);
                           }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
                         >
                           <CopyPlus className="h-3.5 w-3.5 text-zinc-400" />
                           Notiz duplizieren
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleCopyMarkdown}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
-                        >
-                          <Copy className="h-3.5 w-3.5 text-zinc-400" />
-                          Als Markdown kopieren
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleCopyPlainText}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
-                        >
-                          <FileText className="h-3.5 w-3.5 text-zinc-400" />
-                          Als reinen Text kopieren
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleDownloadMarkdown}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
-                        >
-                          <Download className="h-3.5 w-3.5 text-zinc-400" />
-                          Als .md herunterladen
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handlePrintNote}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
-                        >
-                          <Printer className="h-3.5 w-3.5 text-zinc-400" />
-                          Drucken / als PDF
                         </button>
                         <button
                           type="button"
@@ -1178,19 +1213,52 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                             createManualSnapshot(note.id, 'Manueller Snapshot');
                             setMoreMenuOpen(false);
                           }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
                         >
-                          <Clock className="h-3.5 w-3.5 text-zinc-400" />
-                          Snapshot sichern
+                          <CheckCircle2 className="h-3.5 w-3.5 text-zinc-400" />
+                          Stand sichern (Snapshot)
                         </button>
-                        <div className="my-1 border-t border-zinc-200/70 dark:border-white/[0.08]" />
+                        <div className="my-1 border-t border-[var(--aether-hairline)]" />
+                        <button
+                          type="button"
+                          onClick={handleCopyMarkdown}
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
+                        >
+                          <Copy className="h-3.5 w-3.5 text-zinc-400" />
+                          Als Markdown kopieren
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleCopyPlainText}
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
+                        >
+                          <FileText className="h-3.5 w-3.5 text-zinc-400" />
+                          Als Text kopieren
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleDownloadMarkdown}
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
+                        >
+                          <Download className="h-3.5 w-3.5 text-zinc-400" />
+                          Als .md exportieren
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handlePrintNote}
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
+                        >
+                          <Printer className="h-3.5 w-3.5 text-zinc-400" />
+                          Drucken / als PDF
+                        </button>
+                        <div className="my-1 border-t border-[var(--aether-hairline)]" />
                         <button
                           type="button"
                           onClick={() => {
                             setMoreMenuOpen(false);
                             deleteNote(note.id);
                           }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-rose-500 hover:bg-rose-500/10"
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-rose-500 hover:bg-rose-500/10"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           In den Papierkorb
@@ -1207,7 +1275,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
         {/* Scrollable Digital Paper Document Body */}
         <div
           className={`flex-1 overflow-y-auto ${
-            compactHeader ? 'px-4 py-5 pb-20' : 'px-6 py-8 sm:px-10 md:px-14'
+            compactHeader ? 'px-5 py-6 pb-24' : 'px-8 py-9 sm:px-12 md:px-16'
           }`}
         >
           <div
@@ -1241,7 +1309,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                 }}
                 placeholder="Titel der Notiz…"
                 aria-label="Notiz-Titel"
-                className="w-full bg-transparent text-2xl sm:text-[28px] font-semibold leading-tight tracking-tight text-zinc-900 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none"
+                className="w-full bg-transparent text-[26px] sm:text-[32px] font-bold leading-tight tracking-[-0.025em] text-zinc-950 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none"
               />
 
               {/* Minimalist Page Icon Picker Popover */}
@@ -1292,7 +1360,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                               }}
                               className={`flex h-8 w-8 items-center justify-center rounded-lg text-base transition-colors ${
                                 note.icon === emoji
-                                  ? 'bg-sky-500/15 ring-1 ring-sky-500/40'
+                                  ? 'bg-[var(--aether-accent-soft)] ring-1 ring-[var(--aether-accent)]/40'
                                   : 'hover:bg-zinc-200/70 dark:hover:bg-white/[0.08]'
                               }`}
                             >
@@ -1307,8 +1375,8 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
               </AnimatePresence>
             </div>
 
-            {/* Minimal Metadata Line with Live Word Count, Reading Time & Subtle Icon Trigger */}
-            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-zinc-400 tabular-nums">
+            {/* Clean Human-Readable Metadata Line */}
+            <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-zinc-400 dark:text-zinc-500 tabular-nums">
               {!note.icon && (
                 <>
                   <button
@@ -1322,12 +1390,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                   <span aria-hidden="true">·</span>
                 </>
               )}
-              <span>
-                {new Date(note.updatedAt).toLocaleString('de-DE', {
-                  dateStyle: 'short',
-                  timeStyle: 'short',
-                })}
-              </span>
+              <span>Bearbeitet {formatRelativeTimeDe(note.updatedAt)}</span>
               {preferences.showWordCount && metrics.wordCount > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -1341,15 +1404,17 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
               {note.tags.length > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span>{note.tags.slice(0, 4).map((t) => `#${t}`).join('  ')}</span>
+                  <span className="text-zinc-500 dark:text-zinc-400">
+                    {note.tags.slice(0, 4).map((t) => `#${t}`).join('  ')}
+                  </span>
                 </>
               )}
             </div>
 
             {/* Serene Checklist Progress Bar (shown only when note contains tasks) */}
             {metrics.todoTotal > 0 && (
-              <div className="mt-3.5 flex items-center gap-3 text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
-                <div className="h-1 flex-1 overflow-hidden rounded-full bg-zinc-200/80 dark:bg-white/[0.08]">
+              <div className="mt-4 flex items-center gap-3 text-[11.5px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-zinc-200/80 dark:bg-white/[0.08]">
                   <motion.div
                     initial={false}
                     animate={{ width: `${metrics.todoPercent}%` }}
@@ -1357,7 +1422,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                     className={`h-full rounded-full ${
                       metrics.todoPercent === 100
                         ? 'bg-emerald-500'
-                        : 'bg-zinc-900 dark:bg-zinc-200'
+                        : 'bg-[var(--aether-accent)]'
                     }`}
                   />
                 </div>
@@ -2565,6 +2630,84 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
               </div>
             )}
 
+            {/* 100% Local Semantic Discovery: Related Notes & Smart Tag Suggestions */}
+            {(relatedMatches.length > 0 || smartTagSuggestions.length > 0) && (
+              <div
+                data-no-print="true"
+                className="mt-6 border-t border-slate-200/70 dark:border-white/[0.08] pt-4 space-y-3"
+              >
+                {relatedMatches.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Lightbulb className="h-3.5 w-3.5 text-amber-500" />
+                        Verwandte Gedanken (lokal erkannt)
+                      </span>
+                      <span className="text-[11px] text-zinc-400 tabular-nums">
+                        {relatedMatches.length}
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {relatedMatches.map((match) => (
+                        <div
+                          key={match.note.id}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-[var(--aether-border)] bg-[var(--aether-surface)]/70 px-3 py-2 text-xs"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => openNoteInEditor(match.note.id)}
+                            className="min-w-0 flex-1 text-left group"
+                          >
+                            <div className="truncate font-medium text-zinc-800 dark:text-zinc-100 group-hover:text-[var(--aether-accent)] transition-colors">
+                              {match.note.title}
+                            </div>
+                            {match.sharedTopics.length > 0 && (
+                              <div className="mt-0.5 truncate text-[11px] text-zinc-400">
+                                Gemeinsam: {match.sharedTopics.join(' · ')}
+                              </div>
+                            )}
+                          </button>
+
+                          {!match.alreadyLinked && !readMode && (
+                            <button
+                              type="button"
+                              onClick={() => appendWikilinkToNote(match.note.title)}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--aether-border)] bg-[var(--aether-bg)]/60 px-2.5 py-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:border-[var(--aether-accent)]/50 hover:text-[var(--aether-accent)] transition-colors"
+                            >
+                              <Link2 className="h-3 w-3" />
+                              Verknüpfen
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {smartTagSuggestions.length > 0 && !readMode && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="text-zinc-400">Passende Tags:</span>
+                    {smartTagSuggestions.map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => {
+                          if (!note.tags.includes(tag)) {
+                            updateNote(note.id, { tags: [...note.tags, tag] });
+                            pushToast('Tag ergänzt', `#${tag} hinzugefügt.`, 'info');
+                          }
+                        }}
+                        className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--aether-border)] px-2 py-0.5 font-medium text-zinc-600 dark:text-zinc-300 hover:border-[var(--aether-accent)]/50 hover:text-[var(--aether-accent)] transition-colors"
+                      >
+                        <Plus className="h-2.5 w-2.5" />
+                        #{tag}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Collapsible Backlinks & Unlinked Mentions */}
             <div className="mt-6 border-t border-slate-200/70 dark:border-white/[0.08] pt-4 pb-6">
               <button
@@ -2643,9 +2786,20 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
         {compactHeader && !readMode && (
           <div
             data-testid="mobile-editor-bar"
-            className="shrink-0 border-t border-zinc-200/80 dark:border-white/[0.07] bg-[var(--aether-surface)] px-2 py-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))]"
+            className="shrink-0 border-t border-[var(--aether-border)] bg-[var(--aether-surface-strong)] backdrop-blur-xl px-2 py-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
           >
-            <div className="flex items-center justify-around gap-1 overflow-x-auto">
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+              {canUndo(blockHistory) && (
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  aria-label="Rückgängig"
+                  className="inline-flex min-h-[44px] min-w-[44px] shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl px-2 text-[10px] font-medium text-[var(--aether-accent)] active:scale-95 transition-transform"
+                >
+                  <Undo2 className="h-4 w-4" />
+                  <span>Zurück</span>
+                </button>
+              )}
               {(
                 [
                   { type: 'todo' as BlockType, label: 'Aufgabe', icon: <CheckSquare className="h-4 w-4" /> },
@@ -2666,7 +2820,7 @@ export function BlockEditor({ note, compactHeader = false }: BlockEditorProps) {
                     )
                   }
                   aria-label={`${tool.label} einfügen`}
-                  className="inline-flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-2.5 text-[10px] font-medium text-zinc-600 dark:text-zinc-300 active:scale-95 hover:bg-zinc-200/60 dark:hover:bg-white/[0.08] transition-all"
+                  className="inline-flex min-h-[44px] min-w-[52px] flex-1 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl px-2 text-[10px] font-medium text-zinc-600 dark:text-zinc-300 active:scale-95 hover:bg-zinc-200/60 dark:hover:bg-white/[0.08] transition-all"
                 >
                   {tool.icon}
                   <span>{tool.label}</span>

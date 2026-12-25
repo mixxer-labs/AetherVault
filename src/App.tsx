@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Bot,
@@ -9,10 +9,11 @@ import {
   FileText,
   Folder as FolderIcon,
   FolderPlus,
+  FolderSync,
   GitBranch,
   Hash,
-  Layers,
   LayoutGrid,
+  Mic,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -32,6 +33,7 @@ import {
 } from 'lucide-react';
 import type { ObjectType, SmartArea, ViewMode } from './types';
 import { useVault, VaultProvider } from './context/VaultContext';
+import { FocusTimerProvider } from './context/FocusTimerContext';
 import { NOTE_TEMPLATES } from './utils/noteStats';
 import { SPRING_BOUNCY, SPRING_FLUID, SPRING_SNAPPY } from './utils/motion';
 import { AetherLogo } from './components/AetherLogo';
@@ -50,15 +52,31 @@ import { P2PSyncModal } from './components/P2PSyncModal';
 import { McpAgentHubModal } from './components/McpAgentHubModal';
 import { CommandPalette } from './components/CommandPalette';
 import { LockScreen } from './components/LockScreen';
+import { FocusTimerPopover } from './components/FocusTimerPopover';
+import { VoiceCaptureModal } from './components/VoiceCaptureModal';
+import { LocalIntegrationsHubModal } from './components/LocalIntegrationsHubModal';
+import { OfflineIndicator } from './components/PWAInstallButton';
 
-const DESKTOP_VIEWS: { id: ViewMode; label: string; icon: React.ReactNode }[] = [
+const PRIMARY_WORKSPACES: { id: ViewMode; label: string; icon: React.ReactNode }[] = [
+  { id: 'daily', label: 'Heute', icon: <CalendarDays className="h-4 w-4" /> },
   { id: 'documents', label: 'Notizen', icon: <FileText className="h-4 w-4" /> },
   { id: 'cards', label: 'Karten', icon: <LayoutGrid className="h-4 w-4" /> },
-  { id: 'daily', label: 'Heute', icon: <CalendarDays className="h-4 w-4" /> },
-  { id: 'database', label: 'Bases', icon: <Table2 className="h-4 w-4" /> },
+];
+
+const EXTRA_WORKSPACES: { id: ViewMode; label: string; icon: React.ReactNode }[] = [
+  { id: 'database', label: 'Datenbank', icon: <Table2 className="h-4 w-4" /> },
   { id: 'graph', label: 'Wissensgraph', icon: <GitBranch className="h-4 w-4" /> },
   { id: 'canvas', label: 'Canvas', icon: <Waypoints className="h-4 w-4" /> },
 ];
+
+const ALL_VIEW_LABELS: Record<ViewMode, string> = {
+  daily: 'Heute',
+  documents: 'Notizen',
+  cards: 'Karten',
+  database: 'Datenbank',
+  graph: 'Wissensgraph',
+  canvas: 'Canvas',
+};
 
 const OBJECT_TYPES: ObjectType[] = ['Notiz', 'Projekt', 'Aufgabe', 'Wissen', 'Meeting', 'Buch'];
 
@@ -78,7 +96,7 @@ function useIsMobileViewport(): boolean {
   return isMobile;
 }
 
-function DesktopSidebar() {
+function DesktopSidebar({ onOpenImportHub }: { onOpenImportHub: () => void }) {
   const {
     viewMode,
     setViewMode,
@@ -90,6 +108,7 @@ function DesktopSidebar() {
     setSelectedObjectType,
     selectedTag,
     setSelectedTag,
+    notes,
     folders,
     allTags,
     dueTasksCount,
@@ -97,6 +116,7 @@ function DesktopSidebar() {
     createFolder,
     deleteFolder,
     openSettings,
+    setCommandPaletteOpen,
     setSecurityModalOpen,
     setP2pModalOpen,
     setMcpModalOpen,
@@ -108,6 +128,24 @@ function DesktopSidebar() {
   const [filtersOpen, setFiltersOpen] = useState(false);
 
   const pendingApprovals = mcpApprovals.filter((a) => a.status === 'pending').length;
+
+  const counts = useMemo(() => {
+    const active = notes.filter((n) => !n.deleted);
+    const byFolder: Record<string, number> = {};
+    let pinned = 0;
+    let aiBlinded = 0;
+    for (const n of active) {
+      byFolder[n.folderId] = (byFolder[n.folderId] ?? 0) + 1;
+      if (n.pinned) pinned += 1;
+      if (n.aiBlinded) aiBlinded += 1;
+    }
+    return {
+      all: active.length,
+      pinned,
+      aiBlinded,
+      byFolder,
+    };
+  }, [notes]);
 
   const selectSmart = (area: SmartArea) => {
     setSmartArea(area);
@@ -132,66 +170,114 @@ function DesktopSidebar() {
   };
 
   return (
-    <div className="flex h-full flex-col justify-between bg-[var(--aether-sidebar)] border-r border-[var(--aether-border)] px-3 py-4 text-[13px]">
-      <div className="space-y-6 overflow-y-auto pr-0.5">
-        {/* Brand */}
-        <div className="flex items-center justify-between px-2">
-          <div className="flex items-center gap-2">
-            <AetherLogo size={22} />
-            <span className="text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
-              Aether Vault
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => openSettings('security')}
-            title="100 % Lokal · 0 Cloud-Calls"
-            aria-label="Privatsphäre-Status: 100% Lokal"
-            className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline"
-          >
-            Lokal
-          </button>
+    <div className="flex h-full flex-col justify-between bg-[var(--aether-sidebar)] border-r border-[var(--aether-border)] px-3 pt-3.5 pb-3 text-[13px]">
+      <div className="space-y-5 overflow-y-auto pr-0.5">
+        {/* Clean Brand Wordmark */}
+        <div className="flex items-center gap-2.5 px-2">
+          <AetherLogo size={24} />
+          <span className="text-[15px] font-bold tracking-tight text-zinc-900 dark:text-zinc-50 whitespace-nowrap">
+            Aether Vault
+          </span>
         </div>
 
-        {/* Primary Desktop Views */}
-        <nav aria-label="Ansichten" className="space-y-0.5">
-          {DESKTOP_VIEWS.map((item) => {
-            const active = viewMode === item.id;
+        {/* Unified Command & Search Trigger (No duplicate search inputs!) */}
+        <button
+          type="button"
+          onClick={() => setCommandPaletteOpen(true)}
+          aria-label="Globale Suche und Befehle öffnen"
+          className="flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--aether-border)] bg-[var(--aether-surface)] px-3 py-2 text-xs text-zinc-500 dark:text-zinc-400 hover:border-zinc-300 dark:hover:border-white/15 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
+        >
+          <span className="flex items-center gap-2 truncate">
+            <Search className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+            <span className="truncate">Suchen &amp; springen…</span>
+          </span>
+          <kbd className="shrink-0 rounded-md border border-[var(--aether-border)] bg-zinc-100/80 dark:bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">
+            ⌘K
+          </kbd>
+        </button>
+
+        {/* Primary Daily Workspaces */}
+        <nav aria-label="Hauptansichten" className="space-y-0.5">
+          {PRIMARY_WORKSPACES.map((item) => {
+            const hasScopedFilter =
+              smartArea !== 'all' ||
+              Boolean(selectedFolderId) ||
+              Boolean(selectedObjectType) ||
+              Boolean(selectedTag);
+            const active =
+              viewMode === item.id && (item.id === 'daily' || !hasScopedFilter);
+            const badge =
+              item.id === 'daily'
+                ? dueTasksCount > 0
+                  ? dueTasksCount
+                  : undefined
+                : item.id === 'documents'
+                  ? counts.all
+                  : undefined;
+
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setViewMode(item.id)}
+                onClick={() => {
+                  if (item.id === 'documents' || item.id === 'cards') {
+                    setSmartArea('all');
+                    setSelectedFolderId(null);
+                    setSelectedObjectType(null);
+                    setSelectedTag(null);
+                  }
+                  setViewMode(item.id);
+                }}
                 aria-current={active ? 'page' : undefined}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 font-medium transition-colors ${
+                className={`relative flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 font-medium transition-colors ${
                   active
-                    ? 'bg-zinc-900/[0.08] dark:bg-white/[0.09] text-zinc-950 dark:text-white'
-                    : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-900/[0.04] dark:hover:bg-white/[0.04] hover:text-zinc-900 dark:hover:text-zinc-100'
+                    ? 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent)]'
+                    : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-900/[0.04] dark:hover:bg-white/[0.05] hover:text-zinc-900 dark:hover:text-zinc-100'
                 }`}
               >
-                {item.icon}
-                <span>{item.label}</span>
+                <span className="flex items-center gap-2.5 truncate">
+                  {item.icon}
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {badge !== undefined && (
+                  <span
+                    className={`text-[11px] tabular-nums ${
+                      active
+                        ? 'font-semibold text-[var(--aether-accent)]'
+                        : 'text-zinc-400 dark:text-zinc-500'
+                    }`}
+                  >
+                    {badge}
+                  </span>
+                )}
               </button>
             );
           })}
         </nav>
 
-        {/* Smart Filters */}
+        {/* Smart Collections */}
         <div className="space-y-0.5">
-          <div className="px-2.5 pb-1 text-[11px] font-medium text-zinc-400">Sammlungen</div>
+          <div className="px-2.5 pb-1 text-[11px] font-semibold text-zinc-400 dark:text-zinc-500">
+            Sammlungen
+          </div>
           {[
-            { id: 'all' as SmartArea, label: 'Alle Notizen', icon: <Layers className="h-3.5 w-3.5" /> },
+            {
+              id: 'pinned' as SmartArea,
+              label: 'Angepinnt',
+              icon: <Pin className="h-3.5 w-3.5 text-amber-500" />,
+              count: counts.pinned,
+            },
             {
               id: 'tasks' as SmartArea,
               label: 'Aufgaben',
-              icon: <CheckSquare className="h-3.5 w-3.5" />,
+              icon: <CheckSquare className="h-3.5 w-3.5 text-emerald-500" />,
               count: dueTasksCount,
             },
-            { id: 'pinned' as SmartArea, label: 'Angepinnt', icon: <Pin className="h-3.5 w-3.5" /> },
             {
               id: 'ai-blinded' as SmartArea,
               label: 'Privat (KI-gesperrt)',
               icon: <ShieldAlert className="h-3.5 w-3.5 text-rose-500" />,
+              count: counts.aiBlinded,
             },
             {
               id: 'trash' as SmartArea,
@@ -201,24 +287,36 @@ function DesktopSidebar() {
             },
           ].map((s) => {
             const active =
-              smartArea === s.id && !selectedFolderId && !selectedObjectType && !selectedTag;
+              (viewMode === 'documents' || viewMode === 'cards') &&
+              smartArea === s.id &&
+              !selectedFolderId &&
+              !selectedObjectType &&
+              !selectedTag;
             return (
               <button
                 key={s.id}
                 type="button"
                 onClick={() => selectSmart(s.id)}
-                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-xs font-medium transition-colors ${
                   active
-                    ? 'bg-zinc-900/[0.06] dark:bg-white/[0.07] text-zinc-900 dark:text-zinc-100'
-                    : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-900/[0.04] dark:hover:bg-white/[0.04]'
+                    ? 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent)]'
+                    : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-900/[0.04] dark:hover:bg-white/[0.04] hover:text-zinc-900 dark:hover:text-zinc-100'
                 }`}
               >
                 <span className="flex items-center gap-2 truncate">
                   {s.icon}
                   <span className="truncate">{s.label}</span>
                 </span>
-                {s.count !== undefined && s.count > 0 && (
-                  <span className="text-[11px] text-zinc-400 tabular-nums">{s.count}</span>
+                {s.count > 0 && (
+                  <span
+                    className={`text-[11px] tabular-nums ${
+                      active
+                        ? 'font-semibold text-[var(--aether-accent)]'
+                        : 'text-zinc-400 dark:text-zinc-500'
+                    }`}
+                  >
+                    {s.count}
+                  </span>
                 )}
               </button>
             );
@@ -227,20 +325,20 @@ function DesktopSidebar() {
 
         {/* Folders */}
         <div className="space-y-0.5">
-          <div className="flex items-center justify-between px-2.5 pb-1 text-[11px] font-medium text-zinc-400">
+          <div className="flex items-center justify-between px-2.5 pb-1 text-[11px] font-semibold text-zinc-400 dark:text-zinc-500">
             <span>Ordner</span>
             <button
               type="button"
               aria-label="Neuen Ordner erstellen"
               onClick={() => setAddingFolder((v) => !v)}
-              className="rounded p-0.5 hover:text-zinc-800 dark:hover:text-zinc-100"
+              className="rounded-md p-0.5 text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] hover:text-zinc-800 dark:hover:text-zinc-100 transition-colors"
             >
               <FolderPlus className="h-3.5 w-3.5" />
             </button>
           </div>
 
           {addingFolder && (
-            <form onSubmit={handleCreateFolder} className="px-1.5 pb-1">
+            <form onSubmit={handleCreateFolder} className="px-1.5 pb-1.5">
               <input
                 type="text"
                 autoFocus
@@ -249,21 +347,22 @@ function DesktopSidebar() {
                 onBlur={() => {
                   if (!newFolderName.trim()) setAddingFolder(false);
                 }}
-                placeholder="Ordnername…"
-                className="w-full rounded-lg border border-zinc-300 dark:border-white/15 bg-white dark:bg-zinc-900 px-2.5 py-1 text-xs focus:outline-none"
+                placeholder="Neuer Ordner…"
+                className="w-full rounded-lg border border-[var(--aether-accent)]/50 bg-[var(--aether-surface)] px-2.5 py-1.5 text-xs focus:outline-none"
               />
             </form>
           )}
 
           {folders.map((folder) => {
             const active = selectedFolderId === folder.id;
+            const folderCount = counts.byFolder[folder.id] ?? 0;
             return (
               <div
                 key={folder.id}
-                className={`group flex w-full items-center justify-between gap-1 rounded-lg transition-colors ${
+                className={`group flex w-full items-center justify-between gap-1 rounded-xl transition-colors ${
                   active
                     ? 'bg-zinc-900/[0.08] dark:bg-white/[0.09] text-zinc-950 dark:text-white'
-                    : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-900/[0.04] dark:hover:bg-white/[0.04]'
+                    : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-900/[0.04] dark:hover:bg-white/[0.04] hover:text-zinc-900 dark:hover:text-zinc-100'
                 }`}
               >
                 <button
@@ -273,10 +372,17 @@ function DesktopSidebar() {
                     setSmartArea('all');
                     if (viewMode !== 'cards' && viewMode !== 'documents') setViewMode('documents');
                   }}
-                  className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-xs font-medium text-left"
+                  className="flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-1.5 text-xs font-medium text-left"
                 >
-                  <FolderIcon className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-                  <span className="truncate">{folder.name}</span>
+                  <span className="flex min-w-0 items-center gap-2">
+                    <FolderIcon className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                    <span className="truncate">{folder.name}</span>
+                  </span>
+                  {folderCount > 0 && (
+                    <span className="text-[11px] text-zinc-400 dark:text-zinc-500 tabular-nums group-hover:hidden">
+                      {folderCount}
+                    </span>
+                  )}
                 </button>
                 {folders.length > 1 && (
                   <button
@@ -284,7 +390,7 @@ function DesktopSidebar() {
                     aria-label={`Ordner ${folder.name} entfernen`}
                     title="Ordner entfernen (Notizen bleiben erhalten)"
                     onClick={() => deleteFolder(folder.id)}
-                    className="mr-1 rounded p-1 text-zinc-400 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-rose-500 transition-opacity"
+                    className="mr-1 hidden rounded p-1 text-zinc-400 group-hover:inline-flex focus:inline-flex hover:text-rose-500 transition-colors"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -294,15 +400,41 @@ function DesktopSidebar() {
           })}
         </div>
 
-        {/* Progressive Disclosure: Tags & Object Types (collapsed by default!) */}
+        {/* Studio / Visual Views */}
+        <div className="space-y-0.5">
+          <div className="px-2.5 pb-1 text-[11px] font-semibold text-zinc-400 dark:text-zinc-500">
+            Studio
+          </div>
+          {EXTRA_WORKSPACES.map((item) => {
+            const active = viewMode === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setViewMode(item.id)}
+                aria-current={active ? 'page' : undefined}
+                className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  active
+                    ? 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent)]'
+                    : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-900/[0.04] dark:hover:bg-white/[0.04] hover:text-zinc-900 dark:hover:text-zinc-100'
+                }`}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Progressive Disclosure: Tags & Object Types */}
         <div>
           <button
             type="button"
             onClick={() => setFiltersOpen((v) => !v)}
             aria-expanded={filtersOpen}
-            className="flex w-full items-center justify-between px-2.5 py-1 text-[11px] font-medium text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+            className="flex w-full items-center justify-between px-2.5 py-1 text-[11px] font-semibold text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors"
           >
-            <span>Tags &amp; Objekttypen</span>
+            <span>Tags &amp; Typen</span>
             {filtersOpen ? (
               <ChevronDown className="h-3.5 w-3.5" />
             ) : (
@@ -327,7 +459,7 @@ function DesktopSidebar() {
                         key={type}
                         type="button"
                         onClick={() => setSelectedObjectType(active ? null : type)}
-                        className={`rounded-md px-2 py-0.5 text-[11px] transition-colors ${
+                        className={`rounded-lg px-2 py-0.5 text-[11px] transition-colors ${
                           active
                             ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 font-medium'
                             : 'text-zinc-500 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07]'
@@ -346,9 +478,9 @@ function DesktopSidebar() {
                         key={tag}
                         type="button"
                         onClick={() => setSelectedTag(active ? null : tag)}
-                        className={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] transition-colors ${
+                        className={`inline-flex items-center gap-0.5 rounded-lg px-1.5 py-0.5 text-[11px] transition-colors ${
                           active
-                            ? 'bg-sky-500 text-white font-medium'
+                            ? 'bg-[var(--aether-accent)] text-[var(--aether-accent-contrast)] font-medium'
                             : 'text-zinc-500 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07]'
                         }`}
                       >
@@ -364,56 +496,76 @@ function DesktopSidebar() {
         </div>
       </div>
 
-      {/* Quiet Bottom Vault Utilities (1 click away, zero top-bar clutter!) */}
-      <div className="mt-4 border-t border-[var(--aether-border)] pt-3 space-y-0.5 text-xs">
-        <button
-          type="button"
-          onClick={() => openSettings('general')}
-          className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-900/[0.04] dark:hover:bg-white/[0.05] hover:text-zinc-900 dark:hover:text-zinc-100"
-        >
-          <span className="flex items-center gap-2">
-            <Settings className="h-3.5 w-3.5 text-[var(--aether-accent)]" />
-            <span>Einstellungen</span>
-          </span>
-          <kbd className="text-[10px] text-zinc-400">⌘,</kbd>
-        </button>
-        <button
-          type="button"
-          onClick={() => setP2pModalOpen(true)}
-          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-900/[0.04] dark:hover:bg-white/[0.05] hover:text-zinc-900 dark:hover:text-zinc-100"
-        >
-          <Wifi className="h-3.5 w-3.5 text-sky-500" />
-          <span>P2P-Sync</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setMcpModalOpen(true)}
-          className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-900/[0.04] dark:hover:bg-white/[0.05] hover:text-zinc-900 dark:hover:text-zinc-100"
-        >
-          <span className="flex items-center gap-2">
-            <Bot className="h-3.5 w-3.5 text-violet-500" />
-            <span>MCP &amp; KI-Agenten</span>
-          </span>
-          {pendingApprovals > 0 && (
-            <span className="rounded bg-amber-500 px-1.5 py-0.2 text-[10px] font-semibold text-white tabular-nums">
-              {pendingApprovals}
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => setSecurityModalOpen(true)}
-          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-900/[0.04] dark:hover:bg-white/[0.05] hover:text-zinc-900 dark:hover:text-zinc-100"
-        >
-          <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-          <span>Privatsphäre &amp; Tresor</span>
-        </button>
+      {/* Compact Single-Row Consumer Utility Dock */}
+      <div className="mt-3 border-t border-[var(--aether-border)] pt-2.5">
+        <div className="flex items-center justify-between gap-1">
+          <button
+            type="button"
+            onClick={() => setSecurityModalOpen(true)}
+            title="Privatsphäre & Tresor (100 % lokal)"
+            aria-label="Privatsphäre und Tresor öffnen"
+            className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 transition-colors"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+            <span>Lokal</span>
+          </button>
+
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={onOpenImportHub}
+              title="Ordner-Sync, Kalender (.ics) & Offline-App"
+              aria-label="Ordner-Sync, Kalender und Import öffnen"
+              className="rounded-lg p-1.5 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
+            >
+              <FolderSync className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setP2pModalOpen(true)}
+              title="Geräte-Sync (P2P & QR)"
+              aria-label="Geräte-Sync öffnen"
+              className="rounded-lg p-1.5 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
+            >
+              <Wifi className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setMcpModalOpen(true)}
+              title="KI-Assistenten & Zugriffsregeln (MCP)"
+              aria-label="KI-Assistenten und MCP öffnen"
+              className="relative rounded-lg p-1.5 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
+            >
+              <Bot className="h-3.5 w-3.5" />
+              {pendingApprovals > 0 && (
+                <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold text-white tabular-nums">
+                  {pendingApprovals}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => openSettings('general')}
+              title="Einstellungen (⌘,)"
+              aria-label="Einstellungen öffnen"
+              className="rounded-lg p-1.5 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
+            >
+              <Settings className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );
 }
 
-function DesktopShell() {
+function DesktopShell({
+  onOpenVoice,
+  onOpenImportHub,
+}: {
+  onOpenVoice: () => void;
+  onOpenImportHub: () => void;
+}) {
   const {
     theme,
     toggleTheme,
@@ -421,11 +573,9 @@ function DesktopShell() {
     smartArea,
     setSmartArea,
     folders,
+    filteredNotes,
     selectedFolderId,
-    searchQuery,
-    setSearchQuery,
     focusMode,
-    setCommandPaletteOpen,
     createNote,
     createNoteFromTemplate,
     openNoteInEditor,
@@ -439,7 +589,15 @@ function DesktopShell() {
       ? 'Papierkorb'
       : selectedFolderId
         ? folders.find((f) => f.id === selectedFolderId)?.name ?? 'Ordner'
-        : DESKTOP_VIEWS.find((v) => v.id === viewMode)?.label ?? 'Notizen';
+        : smartArea === 'pinned'
+          ? 'Angepinnt'
+          : smartArea === 'tasks'
+            ? 'Aufgaben'
+            : smartArea === 'ai-blinded'
+              ? 'Privat'
+              : ALL_VIEW_LABELS[viewMode] ?? 'Notizen';
+
+  const isEdgeToEdge = viewMode === 'documents';
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-[var(--aether-bg)] text-[var(--aether-text)]">
@@ -449,12 +607,12 @@ function DesktopShell() {
           {sidebarOpen && (
             <motion.aside
               initial={{ width: 0, opacity: 0 }}
-              animate={{ width: 236, opacity: 1 }}
+              animate={{ width: 248, opacity: 1 }}
               exit={{ width: 0, opacity: 0 }}
               transition={SPRING_FLUID}
               className="h-full shrink-0 overflow-hidden"
             >
-              <DesktopSidebar />
+              <DesktopSidebar onOpenImportHub={onOpenImportHub} />
             </motion.aside>
           )}
         </AnimatePresence>
@@ -462,14 +620,14 @@ function DesktopShell() {
 
       {/* Main Content Column */}
       <div className="flex min-w-0 flex-1 flex-col h-full">
-        {/* Ultra-Clean Minimal Top Bar (52px, zero clutter) */}
+        {/* Clean, Uncluttered 52px Top Bar (No duplicate search!) */}
         <header className="flex h-13 shrink-0 items-center justify-between gap-4 border-b border-[var(--aether-border)] bg-[var(--aether-bg)] px-4">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               aria-label="Seitenleiste umschalten"
               onClick={() => setSidebarOpen((v) => !v)}
-              className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/60 dark:hover:bg-white/[0.07] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
+              className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
             >
               {sidebarOpen ? (
                 <PanelLeftClose className="h-4 w-4" />
@@ -477,31 +635,31 @@ function DesktopShell() {
                 <PanelLeftOpen className="h-4 w-4" />
               )}
             </button>
-            <h1 className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              {activeHeading}
-            </h1>
+            <div className="flex items-baseline gap-2 min-w-0">
+              <h1 className="truncate text-[15px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
+                {activeHeading}
+              </h1>
+              {(viewMode === 'documents' || viewMode === 'cards') && (
+                <span className="hidden sm:inline text-xs text-zinc-400 dark:text-zinc-500 tabular-nums whitespace-nowrap">
+                  {filteredNotes.length}{' '}
+                  {filteredNotes.length === 1 ? 'Eintrag' : 'Einträge'}
+                </span>
+              )}
+            </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="relative w-56 lg:w-64">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Suchen…"
-                aria-label="Notizen durchsuchen"
-                className="w-full rounded-lg border border-[var(--aether-border)] bg-[var(--aether-surface)] pl-8 pr-11 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-sky-500/30"
-              />
-              <button
-                type="button"
-                onClick={() => setCommandPaletteOpen(true)}
-                aria-label="Command Palette öffnen"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded border border-[var(--aether-border)] px-1.5 py-0.5 text-[10px] text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-              >
-                ⌘K
-              </button>
-            </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <FocusTimerPopover />
+
+            <button
+              type="button"
+              onClick={onOpenVoice}
+              aria-label="Sprachnotiz und Brain-Dump öffnen"
+              title="Sprachnotiz & Brain-Dump"
+              className="rounded-lg p-2 text-zinc-500 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
+            >
+              <Mic className="h-4 w-4" />
+            </button>
 
             <button
               type="button"
@@ -509,7 +667,8 @@ function DesktopShell() {
               aria-label={
                 theme === 'dark' ? 'Zum hellen Design wechseln' : 'Zum dunklen Design wechseln'
               }
-              className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/60 dark:hover:bg-white/[0.07] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
+              title={theme === 'dark' ? 'Helles Design' : 'Dunkles Design'}
+              className="rounded-lg p-2 text-zinc-500 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
             >
               {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
@@ -522,9 +681,9 @@ function DesktopShell() {
                   const created = createNote({ title: 'Neue Notiz' });
                   openNoteInEditor(created.id);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-l-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 pl-3 pr-2.5 py-1.5 text-xs font-medium hover:opacity-90 transition-opacity whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 rounded-l-xl bg-[var(--aether-accent)] text-[var(--aether-accent-contrast)] pl-3.5 pr-2.5 py-1.5 text-xs font-semibold hover:opacity-92 transition-opacity whitespace-nowrap shadow-xs"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-3.5 w-3.5 stroke-[2.4]" />
                 Neue Notiz
               </button>
               <button
@@ -532,7 +691,7 @@ function DesktopShell() {
                 aria-label="Aus Vorlage erstellen"
                 aria-expanded={templatesOpen}
                 onClick={() => setTemplatesOpen((v) => !v)}
-                className="inline-flex items-center justify-center rounded-r-lg border-l border-white/15 dark:border-zinc-900/15 bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 px-2 py-1.5 hover:opacity-90 transition-opacity"
+                className="inline-flex items-center justify-center rounded-r-xl border-l border-black/15 dark:border-black/20 bg-[var(--aether-accent)] text-[var(--aether-accent-contrast)] px-2 py-1.5 hover:opacity-92 transition-opacity shadow-xs"
               >
                 <ChevronDown className="h-3.5 w-3.5" />
               </button>
@@ -549,36 +708,41 @@ function DesktopShell() {
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={{ opacity: 0, y: 4, scale: 0.98 }}
                       transition={SPRING_SNAPPY}
-                      className="absolute right-0 top-10 z-40 w-64"
+                      className="absolute right-0 top-10 z-40 w-72"
                     >
-                      <GlassSurface strong className="rounded-xl p-1.5 shadow-xl">
-                        <div className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-zinc-400">
-                          <Sparkles className="h-3 w-3 text-sky-500" />
-                          Vorlagen
+                      <GlassSurface strong className="rounded-2xl p-2 shadow-2xl">
+                        <div className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-400">
+                          <Sparkles className="h-3 w-3 text-[var(--aether-accent)]" />
+                          Starten mit Vorlage
                         </div>
-                        {NOTE_TEMPLATES.map((tpl) => (
-                          <button
-                            key={tpl.id}
-                            type="button"
-                            onClick={() => {
-                              createNoteFromTemplate(tpl.id);
-                              setTemplatesOpen(false);
-                            }}
-                            className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
-                          >
-                            <span className="text-base leading-none mt-0.5" aria-hidden="true">
-                              {tpl.icon}
-                            </span>
-                            <span className="min-w-0 flex-1">
-                              <span className="block text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                                {tpl.name}
+                        <div className="space-y-0.5">
+                          {NOTE_TEMPLATES.map((tpl) => (
+                            <button
+                              key={tpl.id}
+                              type="button"
+                              onClick={() => {
+                                createNoteFromTemplate(tpl.id);
+                                setTemplatesOpen(false);
+                              }}
+                              className="flex w-full items-start gap-3 rounded-xl px-2.5 py-2 text-left hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+                            >
+                              <span
+                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-zinc-100 dark:bg-white/[0.06] text-base leading-none"
+                                aria-hidden="true"
+                              >
+                                {tpl.icon}
                               </span>
-                              <span className="block text-[11px] text-zinc-500 dark:text-zinc-400">
-                                {tpl.description}
+                              <span className="min-w-0 flex-1">
+                                <span className="block text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                                  {tpl.name}
+                                </span>
+                                <span className="block text-[11px] text-zinc-500 dark:text-zinc-400">
+                                  {tpl.description}
+                                </span>
                               </span>
-                            </span>
-                          </button>
-                        ))}
+                            </button>
+                          ))}
+                        </div>
                       </GlassSurface>
                     </motion.div>
                   </>
@@ -588,8 +752,12 @@ function DesktopShell() {
           </div>
         </header>
 
-        {/* Scrollable Workspace Viewport */}
-        <main className="flex-1 overflow-y-auto p-4 lg:p-6">
+        {/* Workspace Viewport: Edge-to-Edge for Documents, Calm Padding for Boards/Hubs */}
+        <main
+          className={`flex-1 min-h-0 ${
+            isEdgeToEdge ? 'overflow-hidden' : 'overflow-y-auto p-5 lg:p-7'
+          }`}
+        >
           {viewMode === 'documents' && <DocumentsView />}
           {viewMode === 'cards' && <CardsView />}
           {viewMode === 'daily' && <DailyView />}
@@ -603,8 +771,10 @@ function DesktopShell() {
 }
 
 function VaultWorkspaceShell() {
-  const { ready, security, toasts, dismissToast } = useVault();
+  const { ready, security, toasts, dismissToast, pushToast } = useVault();
   const isMobile = useIsMobileViewport();
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
+  const [importHubOpen, setImportHubOpen] = useState(false);
 
   if (!ready) {
     return (
@@ -615,8 +785,28 @@ function VaultWorkspaceShell() {
   }
 
   return (
-    <>
-      {isMobile ? <MobileShell /> : <DesktopShell />}
+    <FocusTimerProvider
+      onSessionComplete={(preset, linkedTitle) => {
+        pushToast(
+          preset.kind === 'focus' ? 'Fokus-Sitzung abgeschlossen' : 'Pause beendet',
+          linkedTitle
+            ? `${preset.minutes} Min. auf „${linkedTitle}“ geschafft.`
+            : `${preset.minutes} Min. erfolgreich abgeschlossen.`,
+          'success'
+        );
+      }}
+    >
+      {isMobile ? (
+        <MobileShell
+          onOpenVoice={() => setVoiceModalOpen(true)}
+          onOpenImportHub={() => setImportHubOpen(true)}
+        />
+      ) : (
+        <DesktopShell
+          onOpenVoice={() => setVoiceModalOpen(true)}
+          onOpenImportHub={() => setImportHubOpen(true)}
+        />
+      )}
 
       {/* Shared Modals, Drawers & Lock Screen */}
       <VersionHistoryDrawer />
@@ -624,13 +814,19 @@ function VaultWorkspaceShell() {
       <SecurityVaultModal />
       <P2PSyncModal />
       <McpAgentHubModal />
-      <CommandPalette />
+      <VoiceCaptureModal open={voiceModalOpen} onClose={() => setVoiceModalOpen(false)} />
+      <LocalIntegrationsHubModal open={importHubOpen} onClose={() => setImportHubOpen(false)} />
+      <CommandPalette
+        onOpenVoice={() => setVoiceModalOpen(true)}
+        onOpenImportHub={() => setImportHubOpen(true)}
+      />
+      <OfflineIndicator />
       {security.locked && <LockScreen />}
 
       {/* Quiet Toast Stack */}
       <div
         aria-live="polite"
-        className="fixed bottom-20 md:bottom-5 right-4 z-50 flex flex-col gap-2 max-w-xs pointer-events-none"
+        className="fixed bottom-24 md:bottom-5 right-4 z-50 flex flex-col gap-2 max-w-xs pointer-events-none"
       >
         <AnimatePresence>
           {toasts.map((toast) => (
@@ -642,7 +838,7 @@ function VaultWorkspaceShell() {
               transition={SPRING_BOUNCY}
               className="pointer-events-auto"
             >
-              <GlassSurface strong className="rounded-xl px-3.5 py-2.5 text-xs">
+              <GlassSurface strong className="rounded-2xl px-4 py-3 text-xs">
                 <div className="flex items-start justify-between gap-2.5">
                   <div className="min-w-0">
                     <div className="font-semibold text-zinc-900 dark:text-zinc-50">
@@ -662,7 +858,7 @@ function VaultWorkspaceShell() {
                           toast.action?.onClick();
                           dismissToast(toast.id);
                         }}
-                        className="rounded-md bg-zinc-900 dark:bg-zinc-100 px-2 py-1 text-[11px] font-medium text-white dark:text-zinc-900 hover:opacity-90 transition-opacity"
+                        className="rounded-lg bg-[var(--aether-accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--aether-accent-contrast)] hover:opacity-90 transition-opacity"
                       >
                         {toast.action.label}
                       </button>
@@ -682,7 +878,7 @@ function VaultWorkspaceShell() {
           ))}
         </AnimatePresence>
       </div>
-    </>
+    </FocusTimerProvider>
   );
 }
 

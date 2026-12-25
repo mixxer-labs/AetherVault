@@ -8,15 +8,21 @@ import {
   Check,
   CheckSquare,
   ChevronRight,
+  CopyPlus,
+  EyeOff,
   FileText,
   Folder as FolderIcon,
   FolderPlus,
+  FolderSync,
   GitBranch,
   Layers,
-  Lock,
+  Lightbulb,
+  Mic,
   Moon,
   MoreHorizontal,
+  Pause,
   Pin,
+  Play,
   Plus,
   RotateCcw,
   Search,
@@ -26,15 +32,26 @@ import {
   Sparkles,
   Sun,
   Table2,
+  Timer,
   Trash2,
   Waypoints,
   Wifi,
   X,
 } from 'lucide-react';
-import type { NoteBlock, SmartArea, VaultNote } from '../types';
+import type { CardTint, NoteBlock, SmartArea, VaultNote } from '../types';
 import { useVault } from '../context/VaultContext';
+import { useFocusTimer } from '../context/FocusTimerContext';
 import { getTodayIso } from '../data/seedVault';
 import { computeNoteMetrics, NOTE_TEMPLATES } from '../utils/noteStats';
+import {
+  computeDailyProgress,
+  formatRelativeTimeDe,
+  getTimeOfDayGreetingDe,
+  getTintVisualTokens,
+  stripWikilinkBrackets,
+} from '../utils/consumerFormat';
+import { computeSerendipitySpotlight } from '../utils/knowledgePulse';
+import { formatFocusCountdown } from '../utils/focusTimer';
 import { SPRING_BOUNCY, SPRING_FLUID, SPRING_SNAPPY } from '../utils/motion';
 import { computePillScrubState } from '../utils/pillScrub';
 import { resolveScrollNavVisibility } from '../utils/scrollNav';
@@ -43,13 +60,29 @@ import { BlockEditor } from './BlockEditor';
 import { DatabaseView } from './DatabaseView';
 import { GraphView } from './GraphView';
 import { CanvasView } from './CanvasView';
+import { ProgressRing } from './ProgressRing';
+import { PWAInstallButton } from './PWAInstallButton';
 
 type MobileTab = 'notes' | 'today' | 'search' | 'folders';
 type MobileExtraView = 'database' | 'graph' | 'canvas' | null;
 
 const MOBILE_TAB_ORDER: MobileTab[] = ['notes', 'today', 'search', 'folders'];
 
-export function MobileShell() {
+const QUICK_TINTS: { value: CardTint; dot: string; label: string }[] = [
+  { value: 'neutral', dot: 'bg-zinc-400', label: 'Neutral' },
+  { value: 'sky', dot: 'bg-sky-400', label: 'Himmel' },
+  { value: 'emerald', dot: 'bg-emerald-400', label: 'Smaragd' },
+  { value: 'amber', dot: 'bg-amber-400', label: 'Bernstein' },
+  { value: 'rose', dot: 'bg-rose-400', label: 'Rosé' },
+  { value: 'violet', dot: 'bg-violet-400', label: 'Violett' },
+];
+
+interface MobileShellProps {
+  onOpenVoice?: () => void;
+  onOpenImportHub?: () => void;
+}
+
+export function MobileShell({ onOpenVoice, onOpenImportHub }: MobileShellProps) {
   const {
     theme,
     toggleTheme,
@@ -71,6 +104,8 @@ export function MobileShell() {
     setActiveNoteId,
     createNote,
     createNoteFromTemplate,
+    duplicateNote,
+    deleteNote,
     createFolder,
     updateNote,
     restoreNote,
@@ -91,7 +126,9 @@ export function MobileShell() {
   const [extraView, setExtraView] = useState<MobileExtraView>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [composeSheetOpen, setComposeSheetOpen] = useState(false);
+  const [actionNoteId, setActionNoteId] = useState<string | null>(null);
   const [navVisible, setNavVisible] = useState(true);
+  const [scrolledHeader, setScrolledHeader] = useState(false);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const lastScrollYRef = useRef(0);
@@ -205,6 +242,7 @@ export function MobileShell() {
   // Reset floating pill visibility & scroll position cleanly when switching tabs/views
   useEffect(() => {
     setNavVisible(true);
+    setScrolledHeader(false);
     lastScrollYRef.current = 0;
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
@@ -212,6 +250,7 @@ export function MobileShell() {
   }, [activeTab, extraView, editingNoteId]);
 
   const handleScrollPosition = (currentY: number) => {
+    setScrolledHeader(currentY > 36);
     const prevY = lastScrollYRef.current;
     const nextVisible = resolveScrollNavVisibility({
       prevVisible: navVisibleRef.current,
@@ -226,7 +265,6 @@ export function MobileShell() {
     }
   };
 
-  // Also observe window scroll in case an outer viewport scrolls
   useEffect(() => {
     const onWindowScroll = () => {
       handleScrollPosition(window.scrollY || document.documentElement.scrollTop || 0);
@@ -239,6 +277,8 @@ export function MobileShell() {
   const [quickTitle, setQuickTitle] = useState('');
   const [quickBody, setQuickBody] = useState('');
   const [quickChecklist, setQuickChecklist] = useState(false);
+  const [quickTint, setQuickTint] = useState<CardTint>('neutral');
+  const [quickFolderId, setQuickFolderId] = useState<string>('');
 
   // Inline folder creation
   const [addingFolder, setAddingFolder] = useState(false);
@@ -249,10 +289,23 @@ export function MobileShell() {
   const [quickTaskText, setQuickTaskText] = useState('');
   const pendingApprovalsCount = mcpApprovals.filter((a) => a.status === 'pending').length;
 
-  // Build interactive 7-day week strip around today (Mon–Sun of current week)
+  const greeting = getTimeOfDayGreetingDe(new Date().getHours());
+  const dailyProgress = useMemo(() => computeDailyProgress(notes), [notes]);
+  const serendipitySpotlight = useMemo(() => computeSerendipitySpotlight(notes), [notes]);
+  const {
+    preset: focusPreset,
+    remainingSeconds: focusRemaining,
+    running: focusRunning,
+    soundscape: focusSound,
+    todayFocusMinutes,
+    toggleRunning: toggleFocusRunning,
+    resetTimer: resetFocusTimer,
+    setSoundscape: setFocusSound,
+  } = useFocusTimer();
+
   const weekDays = useMemo(() => {
     const base = new Date(`${todayIso}T12:00:00`);
-    const dayOfWeek = (base.getDay() + 6) % 7; // Mon = 0
+    const dayOfWeek = (base.getDay() + 6) % 7;
     const monday = new Date(base);
     monday.setDate(base.getDate() - dayOfWeek);
 
@@ -301,6 +354,11 @@ export function MobileShell() {
     [editingNoteId, notes]
   );
 
+  const actionNote = useMemo(
+    () => (actionNoteId ? notes.find((n) => n.id === actionNoteId && !n.deleted) ?? null : null),
+    [actionNoteId, notes]
+  );
+
   const openNoteMobile = (id: string) => {
     setActiveNoteId(id);
     setEditingNoteId(id);
@@ -329,12 +387,16 @@ export function MobileShell() {
 
     const created = createNote({
       title: quickTitle.trim() || lines[0]?.slice(0, 42) || 'Neue Notiz',
+      folderId: quickFolderId || selectedFolderId || folders[0]?.id,
+      tint: quickTint,
       blocks,
     });
 
     setQuickTitle('');
     setQuickBody('');
     setQuickChecklist(false);
+    setQuickTint('neutral');
+    setQuickFolderId('');
     setComposeSheetOpen(false);
     pushToast('Notiz gespeichert', 'Lokal im Tresor abgelegt.', 'success');
     if (!quickBody.trim()) {
@@ -396,7 +458,16 @@ export function MobileShell() {
     setSelectedObjectType(null);
   };
 
-  const headerTitle = editingNote
+  const pinnedNotes = useMemo(
+    () => filteredNotes.filter((n) => n.pinned),
+    [filteredNotes]
+  );
+  const regularNotes = useMemo(
+    () => filteredNotes.filter((n) => !n.pinned),
+    [filteredNotes]
+  );
+
+  const compactHeaderTitle = editingNote
     ? ''
     : extraView === 'database'
       ? 'Datenbank'
@@ -412,67 +483,147 @@ export function MobileShell() {
                 ? 'Ordner'
                 : activeFilterLabel ?? 'Notizen';
 
-  const renderNoteRow = (note: VaultNote) => {
+  const renderPinnedCard = (note: VaultNote) => {
     const snippet =
-      note.blocks.find((b) => b.content && b.type !== 'divider')?.content ?? 'Leere Notiz';
-    const timeLabel = new Date(note.updatedAt).toLocaleDateString('de-DE', {
-      day: '2-digit',
-      month: 'short',
-    });
+      stripWikilinkBrackets(
+        note.blocks
+          .filter((b) => b.content && b.type !== 'divider')
+          .map((b) => b.content)
+          .join(' ')
+      ).slice(0, 88) || 'Tippen zum Schreiben…';
     const metrics = computeNoteMetrics(note.blocks);
+    const tintTokens = getTintVisualTokens(note.tint);
 
     return (
-      <button
+      <div
         key={note.id}
-        type="button"
-        onClick={() => openNoteMobile(note.id)}
-        className="flex w-full items-center gap-3 px-4 py-3.5 text-left active:bg-zinc-200/60 dark:active:bg-white/[0.06] transition-colors"
+        className={`relative flex w-[232px] shrink-0 snap-start flex-col justify-between rounded-2xl border p-3.5 transition-transform active:scale-[0.98] ${tintTokens.cardWash}`}
       >
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            {note.icon && (
-              <span className="shrink-0 text-base leading-none" aria-hidden="true">
-                {note.icon}
-              </span>
-            )}
-            {note.pinned && <Pin className="h-3.5 w-3.5 shrink-0 text-sky-500" />}
-            {note.aiBlinded && <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-rose-500" />}
-            <span className="truncate text-[15px] font-semibold text-zinc-900 dark:text-zinc-100">
-              {note.title}
+        <button
+          type="button"
+          onClick={() => openNoteMobile(note.id)}
+          className="text-left focus:outline-none"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <span
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-base leading-none ${tintTokens.iconTile}`}
+              aria-hidden="true"
+            >
+              {note.icon ? note.icon : <FileText className="h-4 w-4" />}
+            </span>
+            <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-amber-500">
+              <Pin className="h-3 w-3" />
             </span>
           </div>
-          <p className="mt-0.5 truncate text-[13px] text-zinc-500 dark:text-zinc-400">
+
+          <h3 className="mt-2.5 line-clamp-2 text-[14.5px] font-semibold leading-snug text-zinc-900 dark:text-zinc-50">
+            {note.title}
+          </h3>
+          <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
             {snippet}
           </p>
-          <div className="mt-1 flex items-center gap-1.5 text-[11px] text-zinc-400 tabular-nums">
-            <span>{timeLabel}</span>
-            <span aria-hidden="true">·</span>
-            <span>{folderNameById[note.folderId] ?? 'Alltag'}</span>
-            {metrics.todoTotal > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-0.5">
-                  <CheckSquare className="h-3 w-3" />
-                  {metrics.todoCompleted}/{metrics.todoTotal}
-                </span>
-              </>
-            )}
-            {note.reminderAt && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400">
-                  <Bell className="h-3 w-3" />
-                  {new Date(note.reminderAt).toLocaleTimeString('de-DE', {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
-                </span>
-              </>
-            )}
-          </div>
+        </button>
+
+        <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--aether-hairline)] pt-2 text-[11px] text-zinc-400 tabular-nums">
+          <span className="truncate">{formatRelativeTimeDe(note.updatedAt)}</span>
+          {metrics.todoTotal > 0 ? (
+            <span className="inline-flex shrink-0 items-center gap-1 text-zinc-500 dark:text-zinc-300 font-medium">
+              <CheckSquare className="h-3 w-3 text-[var(--aether-accent)]" />
+              {metrics.todoCompleted}/{metrics.todoTotal}
+            </span>
+          ) : (
+            <span className="truncate">{folderNameById[note.folderId] ?? 'Alltag'}</span>
+          )}
         </div>
-        <ChevronRight className="h-4 w-4 shrink-0 text-zinc-300 dark:text-zinc-600" />
-      </button>
+      </div>
+    );
+  };
+
+  const renderNoteRow = (note: VaultNote) => {
+    const snippet =
+      stripWikilinkBrackets(
+        note.blocks
+          .filter((b) => b.content && b.type !== 'divider')
+          .map((b) => b.content)
+          .join(' ')
+      ).slice(0, 110) || 'Leere Notiz';
+    const timeLabel = formatRelativeTimeDe(note.updatedAt);
+    const metrics = computeNoteMetrics(note.blocks);
+    const tintTokens = getTintVisualTokens(note.tint);
+
+    return (
+      <div
+        key={note.id}
+        className="flex items-center gap-1 pr-1.5 transition-colors active:bg-zinc-200/50 dark:active:bg-white/[0.05]"
+      >
+        <button
+          type="button"
+          onClick={() => openNoteMobile(note.id)}
+          className="flex min-w-0 flex-1 items-start gap-3 px-4 py-3.5 text-left"
+        >
+          <span
+            className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-base leading-none ${tintTokens.iconTile}`}
+            aria-hidden="true"
+          >
+            {note.icon ? note.icon : <FileText className="h-4 w-4" />}
+          </span>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <span className="truncate text-[15px] font-semibold text-zinc-900 dark:text-zinc-50">
+                {note.title}
+              </span>
+              {note.pinned && <Pin className="h-3 w-3 shrink-0 text-amber-500" />}
+              {note.aiBlinded && <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-rose-500" />}
+            </div>
+
+            <p className="mt-0.5 line-clamp-2 text-[13px] leading-snug text-zinc-500 dark:text-zinc-400">
+              {snippet}
+            </p>
+
+            <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-zinc-400 tabular-nums">
+              <span>{timeLabel}</span>
+              <span aria-hidden="true">·</span>
+              <span className="truncate">{folderNameById[note.folderId] ?? 'Alltag'}</span>
+              {metrics.todoTotal > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex shrink-0 items-center gap-1 text-zinc-500 dark:text-zinc-300">
+                    <span className="h-1.5 w-7 overflow-hidden rounded-full bg-zinc-200 dark:bg-white/10">
+                      <span
+                        className="block h-full rounded-full bg-[var(--aether-accent)]"
+                        style={{ width: `${metrics.todoPercent}%` }}
+                      />
+                    </span>
+                    {metrics.todoCompleted}/{metrics.todoTotal}
+                  </span>
+                </>
+              )}
+              {note.reminderAt && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex shrink-0 items-center gap-0.5 text-amber-600 dark:text-amber-400">
+                    <Bell className="h-3 w-3" />
+                    {new Date(note.reminderAt).toLocaleTimeString('de-DE', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActionNoteId(note.id)}
+          aria-label={`Aktionen für ${note.title}`}
+          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-zinc-400 active:bg-zinc-200/70 dark:active:bg-white/10"
+        >
+          <MoreHorizontal className="h-4 w-4" />
+        </button>
+      </div>
     );
   };
 
@@ -483,50 +634,67 @@ export function MobileShell() {
       data-testid="mobile-scroll-container"
       className="flex h-[100dvh] w-full flex-col overflow-y-auto overscroll-y-contain bg-[var(--aether-bg)] text-[var(--aether-text)]"
     >
-      {/* Compact Native-Style Mobile Top Bar (52px) */}
-      <header className="sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between border-b border-zinc-200/80 dark:border-white/[0.07] bg-[var(--aether-bg)]/90 backdrop-blur-md px-3">
-        {editingNote || extraView ? (
-          <button
-            type="button"
-            onClick={() => {
-              setEditingNoteId(null);
-              setExtraView(null);
-            }}
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-2 text-sm font-medium text-sky-600 dark:text-sky-400 active:opacity-70"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            Zurück
-          </button>
-        ) : (
-          <div className="flex min-w-0 items-center gap-2 pl-1">
-            <h1 className="truncate text-[17px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
-              {headerTitle}
-            </h1>
-            {activeTab === 'notes' && activeFilterLabel && (
-              <button
-                type="button"
-                onClick={clearFilters}
-                aria-label="Filter zurücksetzen"
-                className="inline-flex items-center gap-0.5 rounded-full bg-zinc-200/80 dark:bg-white/10 px-2 py-0.5 text-[11px] text-zinc-600 dark:text-zinc-300"
-              >
-                <X className="h-3 w-3" />
-                Alle
-              </button>
-            )}
-          </div>
-        )}
-
-        <div className="flex items-center gap-1">
-          {!editingNote && !extraView && (
+      {/* Compact iOS-Style Dynamic Top Bar (48px — stays well within 15% mobile sticky cap) */}
+      <header
+        className={`sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between px-3 transition-colors duration-200 ${
+          scrolledHeader || editingNote || extraView
+            ? 'border-b border-[var(--aether-border)] bg-[var(--aether-bg)]/88 backdrop-blur-xl'
+            : 'border-b border-transparent bg-[var(--aether-bg)]'
+        }`}
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          {editingNote || extraView ? (
             <button
               type="button"
-              onClick={() => setSecurityModalOpen(true)}
-              aria-label="Privatsphäre-Zentrum öffnen (100% Lokal)"
-              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-emerald-600 dark:text-emerald-400"
-              title="100% Lokal • 0 Cloud-Calls"
+              onClick={() => {
+                setEditingNoteId(null);
+                setExtraView(null);
+              }}
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl px-2 text-sm font-semibold text-[var(--aether-accent)] active:opacity-70"
             >
-              <Lock className="h-4 w-4" />
+              <ArrowLeft className="h-4 w-4" />
+              Zurück
             </button>
+          ) : (
+            <div className="flex items-center gap-2 pl-1">
+              <AetherLogo size={20} />
+              <span
+                className={`text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 transition-opacity duration-200 ${
+                  scrolledHeader ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                }`}
+              >
+                {compactHeaderTitle}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-0.5">
+          {!editingNote && !extraView && (
+            <>
+              <button
+                type="button"
+                onClick={() => onOpenVoice?.()}
+                aria-label="Sprachnotiz aufnehmen"
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-zinc-500 dark:text-zinc-400 active:bg-zinc-200/70 dark:active:bg-white/10"
+              >
+                <Mic className="h-[18px] w-[18px]" />
+              </button>
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label={
+                  theme === 'dark' ? 'Zum hellen Design wechseln' : 'Zum dunklen Design wechseln'
+                }
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-zinc-500 dark:text-zinc-400 active:bg-zinc-200/70 dark:active:bg-white/10"
+              >
+                {theme === 'dark' ? (
+                  <Sun className="h-[18px] w-[18px]" />
+                ) : (
+                  <Moon className="h-[18px] w-[18px]" />
+                )}
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -543,11 +711,11 @@ export function MobileShell() {
       </header>
 
       {/* Mobile Main Content Area */}
-      <main className={`flex-1 ${editingNote ? 'pb-6' : 'pb-28'}`}>
-        {/* LEVEL 2: Full-Screen Mobile Note Editor */}
+      <main className={`flex-1 ${editingNote ? 'pb-0' : 'pb-28'}`}>
+        {/* LEVEL 2: Seamless Edge-to-Edge Mobile Editor */}
         {editingNote ? (
-          <div className="h-[calc(100vh-3.25rem)] p-2">
-            <BlockEditor note={editingNote} compactHeader />
+          <div className="h-[calc(100dvh-3rem)]">
+            <BlockEditor note={editingNote} compactHeader seamless />
           </div>
         ) : extraView === 'database' ? (
           <div className="p-3">
@@ -564,61 +732,87 @@ export function MobileShell() {
         ) : (
           <motion.div
             key={activeTab}
-            initial={{ opacity: 0.55, y: 5 }}
+            initial={{ opacity: 0.65, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.16, ease: 'easeOut' }}
           >
-            {/* TAB 1: NOTIZEN (Clean Apple-Notes Tap List + Quick Filters & Trash) */}
+            {/* TAB 1: NOTIZEN (Large Title + Pinned Carousel + Rich Tap Rows) */}
             {activeTab === 'notes' && (
-              <div className="px-3 pt-3 space-y-4">
-                {/* Horizontal Quick-Filter Strip (when browsing root notes) */}
+              <div className="space-y-5 pt-1">
+                {/* Expressive Large Title Header */}
+                <div className="flex items-end justify-between gap-2 px-4">
+                  <div>
+                    <h1 className="text-[28px] font-bold leading-tight tracking-[-0.015em] text-zinc-950 dark:text-zinc-50">
+                      {activeFilterLabel ?? 'Notizen'}
+                    </h1>
+                    <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
+                      {smartArea === 'trash'
+                        ? `${trashedNotes.length} im Papierkorb`
+                        : `${filteredNotes.length} ${
+                            filteredNotes.length === 1 ? 'Notiz' : 'Notizen'
+                          } · ${openTodos.length} offene Aufgaben`}
+                    </p>
+                  </div>
+
+                  {activeFilterLabel && (
+                    <button
+                      type="button"
+                      onClick={clearFilters}
+                      aria-label="Filter zurücksetzen"
+                      className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-[var(--aether-accent-soft)] px-3 text-xs font-semibold text-[var(--aether-accent)]"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      Alle
+                    </button>
+                  )}
+                </div>
+
+                {/* Clean Segmented Quick-Filter Strip */}
                 {!selectedFolderId && !selectedTag && smartArea !== 'trash' && (
-                  <div
-                    role="tablist"
-                    aria-label="Schnellfilter"
-                    className="flex items-center gap-1.5 overflow-x-auto px-0.5 pb-0.5"
-                  >
-                    {(
-                      [
-                        { id: 'all' as SmartArea, label: 'Alle' },
-                        { id: 'pinned' as SmartArea, label: 'Angepinnt' },
-                        { id: 'tasks' as SmartArea, label: 'Aufgaben' },
-                        { id: 'ai-blinded' as SmartArea, label: 'Privat' },
-                      ] as const
-                    ).map((f) => {
-                      const active = smartArea === f.id;
-                      return (
-                        <button
-                          key={f.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={active}
-                          onClick={() => setSmartArea(f.id)}
-                          className={`shrink-0 min-h-[34px] rounded-full px-3.5 text-xs font-medium transition-colors ${
-                            active
-                              ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
-                              : 'border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--aether-surface)] text-zinc-600 dark:text-zinc-300'
-                          }`}
-                        >
-                          {f.label}
-                        </button>
-                      );
-                    })}
+                  <div className="px-4">
+                    <div
+                      role="tablist"
+                      aria-label="Schnellfilter"
+                      className="grid grid-cols-4 gap-1 rounded-2xl bg-zinc-200/70 dark:bg-white/[0.05] p-1"
+                    >
+                      {(
+                        [
+                          { id: 'all' as SmartArea, label: 'Alle' },
+                          { id: 'pinned' as SmartArea, label: 'Angepinnt' },
+                          { id: 'tasks' as SmartArea, label: 'Aufgaben' },
+                          { id: 'ai-blinded' as SmartArea, label: 'Privat' },
+                        ] as const
+                      ).map((f) => {
+                        const active = smartArea === f.id;
+                        return (
+                          <button
+                            key={f.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            onClick={() => setSmartArea(f.id)}
+                            className={`min-h-[36px] rounded-xl text-xs font-medium transition-all ${
+                              active
+                                ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs ring-1 ring-black/[0.06] dark:ring-white/[0.12] font-semibold'
+                                : 'text-zinc-500 dark:text-zinc-400'
+                            }`}
+                          >
+                            {f.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
                 {smartArea === 'trash' ? (
-                  <div className="space-y-3">
+                  <div className="px-4 space-y-3">
                     {trashedNotes.length > 0 && (
-                      <div className="flex items-center justify-between px-1">
-                        <span className="text-xs text-zinc-500 tabular-nums">
-                          {trashedNotes.length}{' '}
-                          {trashedNotes.length === 1 ? 'Notiz' : 'Notizen'} im Papierkorb
-                        </span>
+                      <div className="flex items-center justify-end">
                         <button
                           type="button"
                           onClick={emptyTrash}
-                          className="text-xs font-medium text-rose-500"
+                          className="text-xs font-semibold text-rose-500"
                         >
                           Papierkorb leeren
                         </button>
@@ -628,12 +822,12 @@ export function MobileShell() {
                     {trashedNotes.length === 0 ? (
                       <div className="py-16 text-center px-6">
                         <Trash2 className="mx-auto h-8 w-8 text-zinc-400" />
-                        <p className="mt-3 text-sm font-medium text-zinc-800 dark:text-zinc-200">
+                        <p className="mt-3 text-sm font-semibold text-zinc-800 dark:text-zinc-200">
                           Der Papierkorb ist leer
                         </p>
                       </div>
                     ) : (
-                      <div className="overflow-hidden rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--aether-surface)] divide-y divide-zinc-100 dark:divide-white/[0.06]">
+                      <div className="overflow-hidden rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)] divide-y divide-[var(--aether-hairline)]">
                         {trashedNotes.map((item) => (
                           <div
                             key={item.id}
@@ -644,17 +838,14 @@ export function MobileShell() {
                                 {item.title}
                               </div>
                               <div className="mt-0.5 text-[11px] text-zinc-400 tabular-nums">
-                                Gelöscht am{' '}
-                                {new Date(item.deletedAt ?? item.updatedAt).toLocaleDateString(
-                                  'de-DE'
-                                )}
+                                Gelöscht {formatRelativeTimeDe(item.deletedAt ?? item.updatedAt)}
                               </div>
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <button
                                 type="button"
                                 onClick={() => restoreNote(item.id)}
-                                className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-zinc-900 dark:bg-zinc-100 px-3 text-xs font-medium text-white dark:text-zinc-900"
+                                className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-[var(--aether-accent)] px-3 text-xs font-semibold text-[var(--aether-accent-contrast)]"
                               >
                                 <RotateCcw className="h-3.5 w-3.5" />
                                 Zurück
@@ -663,7 +854,7 @@ export function MobileShell() {
                                 type="button"
                                 aria-label="Endgültig löschen"
                                 onClick={() => permanentlyDeleteNote(item.id)}
-                                className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl text-rose-500 active:bg-rose-500/10"
+                                className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl text-rose-500 active:bg-rose-500/10"
                               >
                                 <Trash2 className="h-4 w-4" />
                               </button>
@@ -675,34 +866,48 @@ export function MobileShell() {
                   </div>
                 ) : filteredNotes.length === 0 ? (
                   <div className="py-16 text-center px-6">
-                    <FileText className="mx-auto h-8 w-8 text-zinc-400" />
-                    <p className="mt-3 text-sm font-medium text-zinc-800 dark:text-zinc-200">
-                      Keine Notizen in dieser Ansicht
+                    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--aether-accent-soft)] text-[var(--aether-accent)]">
+                      <FileText className="h-6 w-6" />
+                    </div>
+                    <p className="mt-3.5 text-sm font-semibold text-zinc-800 dark:text-zinc-100">
+                      Noch keine Notizen hier
                     </p>
-                    <p className="mt-1 text-xs text-zinc-500">
-                      Tippe unten rechts auf +, um sofort eine Notiz anzulegen.
+                    <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                      Tippe unten rechts auf +, um deinen nächsten Gedanken festzuhalten.
                     </p>
                   </div>
                 ) : (
                   <>
-                    {filteredNotes.some((n) => n.pinned) && (
-                      <section aria-label="Angepinnte Notizen">
-                        <div className="mb-1.5 px-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                          Angepinnt
+                    {/* Horizontal Pinned Highlights Carousel */}
+                    {pinnedNotes.length > 0 && (
+                      <section aria-label="Angepinnte Notizen" className="space-y-2.5">
+                        <div className="flex items-center justify-between px-4">
+                          <h2 className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+                            Angepinnt
+                          </h2>
+                          <span className="text-[11px] text-zinc-400 tabular-nums">
+                            {pinnedNotes.length}
+                          </span>
                         </div>
-                        <div className="overflow-hidden rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--aether-surface)] divide-y divide-zinc-100 dark:divide-white/[0.06]">
-                          {filteredNotes.filter((n) => n.pinned).map(renderNoteRow)}
+                        <div className="flex gap-3 overflow-x-auto snap-x snap-mandatory px-4 pb-1 no-scrollbar">
+                          {pinnedNotes.map(renderPinnedCard)}
                         </div>
                       </section>
                     )}
 
-                    {filteredNotes.some((n) => !n.pinned) && (
-                      <section aria-label="Weitere Notizen">
-                        <div className="mb-1.5 px-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                          Notizen
+                    {/* Regular Notes Group */}
+                    {regularNotes.length > 0 && (
+                      <section aria-label="Weitere Notizen" className="px-4 space-y-2">
+                        <div className="flex items-center justify-between px-1">
+                          <h2 className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+                            {pinnedNotes.length > 0 ? 'Zuletzt bearbeitet' : 'Alle Notizen'}
+                          </h2>
+                          <span className="text-[11px] text-zinc-400 tabular-nums">
+                            {regularNotes.length}
+                          </span>
                         </div>
-                        <div className="overflow-hidden rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--aether-surface)] divide-y divide-zinc-100 dark:divide-white/[0.06]">
-                          {filteredNotes.filter((n) => !n.pinned).map(renderNoteRow)}
+                        <div className="overflow-hidden rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)] divide-y divide-[var(--aether-hairline)]">
+                          {regularNotes.map(renderNoteRow)}
                         </div>
                       </section>
                     )}
@@ -711,13 +916,26 @@ export function MobileShell() {
               </div>
             )}
 
-            {/* TAB 2: HEUTE (Focused Mobile Daily Hub with 7-Day Strip + Inline Quick Task) */}
+            {/* TAB 2: HEUTE (Personal Mobile Daily Companion with Progress Ring) */}
             {activeTab === 'today' && (
-              <div className="px-4 pt-3.5 space-y-4">
-                {/* Interactive 7-Day Horizontal Week Strip */}
+              <div className="px-4 pt-1 space-y-4">
+                <div>
+                  <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                    {new Date(`${selectedMobileDate}T12:00:00`).toLocaleDateString('de-DE', {
+                      weekday: 'long',
+                      day: 'numeric',
+                      month: 'long',
+                    })}
+                  </div>
+                  <h1 className="mt-0.5 text-[28px] font-bold leading-tight tracking-[-0.015em] text-zinc-950 dark:text-zinc-50">
+                    {selectedMobileDate === todayIso ? greeting : 'Tagesfokus'}
+                  </h1>
+                </div>
+
+                {/* Interactive 7-Day Week Strip */}
                 <div
                   data-testid="mobile-week-strip"
-                  className="grid grid-cols-7 gap-1 rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--aether-surface)] p-1.5"
+                  className="grid grid-cols-7 gap-1 rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)] p-1.5"
                 >
                   {weekDays.map((day) => {
                     const selected = day.iso === selectedMobileDate;
@@ -726,22 +944,22 @@ export function MobileShell() {
                         key={day.iso}
                         type="button"
                         onClick={() => setSelectedMobileDate(day.iso)}
-                        className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 rounded-xl transition-colors tabular-nums ${
+                        className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 rounded-xl transition-all tabular-nums ${
                           selected
-                            ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
+                            ? 'bg-[var(--aether-accent)] text-[var(--aether-accent-contrast)] shadow-xs'
                             : day.isToday
-                              ? 'bg-zinc-900/[0.06] dark:bg-white/[0.08] text-zinc-900 dark:text-zinc-100'
+                              ? 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent)]'
                               : 'text-zinc-500 dark:text-zinc-400'
                         }`}
                       >
-                        <span className="text-[10px] font-medium uppercase">{day.shortDay}</span>
-                        <span className="text-sm font-semibold">{day.dayNum}</span>
+                        <span className="text-[10px] font-semibold">{day.shortDay}</span>
+                        <span className="text-sm font-bold">{day.dayNum}</span>
                         <span
                           className={`h-1 w-1 rounded-full ${
                             day.hasActivity
                               ? selected
-                                ? 'bg-white dark:bg-zinc-900'
-                                : 'bg-sky-500'
+                                ? 'bg-[var(--aether-accent-contrast)]'
+                                : 'bg-[var(--aether-accent)]'
                               : 'bg-transparent'
                           }`}
                         />
@@ -750,82 +968,145 @@ export function MobileShell() {
                   })}
                 </div>
 
-                {/* Selected Day's Daily Note Card */}
-                <div className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--aether-surface)] p-4">
-                  <div className="text-xs text-zinc-500 dark:text-zinc-400">
-                    {new Date(`${selectedMobileDate}T12:00:00`).toLocaleDateString('de-DE', {
-                      weekday: 'long',
-                      day: '2-digit',
-                      month: 'long',
-                    })}
+                {/* Daily Progress Ring + Primary Daily Note Action */}
+                <div className="rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)] p-4 space-y-4">
+                  <div className="flex items-center gap-3.5">
+                    <ProgressRing
+                      percent={dailyProgress.percent}
+                      size={56}
+                      strokeWidth={5}
+                      label={`${dailyProgress.completedTodos} von ${dailyProgress.totalTodos} Aufgaben erledigt`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <h2 className="text-[15px] font-semibold text-zinc-900 dark:text-zinc-50">
+                        Dein Tagesfortschritt
+                      </h2>
+                      <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
+                        {dailyProgress.openTodos === 0
+                          ? 'Alles erledigt — genieße deinen Tag!'
+                          : `${dailyProgress.completedTodos} von ${dailyProgress.totalTodos} Aufgaben erledigt`}
+                      </p>
+                    </div>
                   </div>
-                  <h2 className="mt-1 text-base font-semibold text-zinc-900 dark:text-zinc-50">
-                    {selectedMobileDate === todayIso ? 'Deine Tagesnotiz' : 'Tagesnotiz'}
-                  </h2>
-                  <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                    Halte Gedanken, Tagesziele und offene Aufgaben an einem ruhigen Ort fest.
-                  </p>
-                  <div className="mt-3.5 flex gap-2">
+
+                  <div className="flex gap-2">
                     <button
                       type="button"
                       onClick={() => {
                         const daily = getOrCreateDailyNote(selectedMobileDate);
                         openNoteMobile(daily.id);
                       }}
-                      className="flex-1 min-h-[44px] rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-medium px-3"
+                      className="flex-1 min-h-[44px] rounded-xl bg-[var(--aether-accent)] text-[var(--aether-accent-contrast)] text-xs font-semibold px-3 active:scale-[0.98] transition-transform"
                     >
                       Tagesnotiz öffnen
                     </button>
                     <button
                       type="button"
                       onClick={() => rolloverOpenTasksToDaily(selectedMobileDate)}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-white/10 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200"
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[var(--aether-border)] bg-[var(--aether-bg)]/50 px-3.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 active:scale-[0.98] transition-transform"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
-                      Rollover
+                      Übernehmen
                     </button>
+                  </div>
+                </div>
+
+                {/* Mobile Deep-Focus Timer Companion */}
+                <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)] px-4 py-3.5">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--aether-accent-soft)] text-[var(--aether-accent)]">
+                      <Timer className="h-5 w-5" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="font-mono text-lg font-bold leading-tight text-zinc-950 dark:text-white tabular-nums">
+                        {formatFocusCountdown(focusRemaining)}
+                      </div>
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate tabular-nums">
+                        {focusPreset.label}
+                        {todayFocusMinutes > 0 ? ` · ${todayFocusMinutes}m heute` : ' · Klang offline'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFocusSound(
+                          focusSound === 'off' ? 'rain' : focusSound === 'rain' ? 'brown' : 'off'
+                        )
+                      }
+                      aria-label="Klangwelt wechseln"
+                      className={`min-h-[40px] rounded-xl border px-2.5 text-[11px] font-medium transition-colors ${
+                        focusSound !== 'off'
+                          ? 'border-[var(--aether-accent)]/40 bg-[var(--aether-accent-soft)] text-[var(--aether-accent)]'
+                          : 'border-[var(--aether-border)] text-zinc-500 dark:text-zinc-400'
+                      }`}
+                    >
+                      {focusSound === 'off' ? 'Stille' : focusSound === 'rain' ? 'Regen' : 'Fokus'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={toggleFocusRunning}
+                      aria-label={focusRunning ? 'Fokus pausieren' : 'Fokus starten'}
+                      className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl bg-[var(--aether-accent)] text-[var(--aether-accent-contrast)] active:scale-95 transition-transform"
+                    >
+                      {focusRunning ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 translate-x-[1px]" />}
+                    </button>
+                    {focusRunning && (
+                      <button
+                        type="button"
+                        onClick={resetFocusTimer}
+                        aria-label="Timer zurücksetzen"
+                        className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-[var(--aether-border)] text-zinc-400"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
                 {/* Inline Quick-Add Task Input */}
                 <form
                   onSubmit={handleQuickAddTodayTask}
-                  className="flex items-center gap-2 rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--aether-surface)] p-1.5 pl-3.5"
+                  className="flex items-center gap-2 rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)] p-1.5 pl-4"
                 >
                   <input
                     type="text"
                     value={quickTaskText}
                     onChange={(e) => setQuickTaskText(e.target.value)}
-                    placeholder="Aufgabe für heute hinzufügen…"
+                    placeholder="Neue Aufgabe für heute…"
                     aria-label="Neue Aufgabe für heute"
-                    className="min-h-[40px] flex-1 bg-transparent text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
+                    className="min-h-[42px] flex-1 bg-transparent text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
                   />
                   <button
                     type="submit"
                     aria-label="Aufgabe speichern"
-                    className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 active:scale-95 transition-transform"
+                    className="inline-flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl bg-[var(--aether-accent)] text-[var(--aether-accent-contrast)] active:scale-95 transition-transform"
                   >
-                    <Plus className="h-4 w-4" />
+                    <Plus className="h-4 w-4 stroke-[2.5]" />
                   </button>
                 </form>
 
-                {/* Open Checklist Tasks (Thumb-tappable!) */}
+                {/* Open Checklist Tasks */}
                 <section className="space-y-2">
                   <div className="flex items-center justify-between px-1">
                     <h3 className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
-                      Offene Aufgaben ({openTodos.length})
+                      Offene Aufgaben
                     </h3>
+                    <span className="text-[11px] text-zinc-400 tabular-nums">
+                      {openTodos.length}
+                    </span>
                   </div>
-                  <div className="overflow-hidden rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--aether-surface)] divide-y divide-zinc-100 dark:divide-white/[0.06]">
+                  <div className="overflow-hidden rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)] divide-y divide-[var(--aether-hairline)]">
                     {openTodos.length === 0 ? (
-                      <div className="p-5 text-center text-xs text-zinc-400">
+                      <div className="p-6 text-center text-xs text-zinc-400">
                         Alle Aufgaben erledigt.
                       </div>
                     ) : (
                       openTodos.slice(0, 8).map(({ note, block }) => (
                         <div
                           key={`${note.id}-${block.id}`}
-                          className="flex items-center gap-3 px-4 py-3"
+                          className="flex items-center gap-2 pl-2 pr-4 py-2"
                         >
                           <button
                             type="button"
@@ -839,19 +1120,21 @@ export function MobileShell() {
                                 ),
                               })
                             }
-                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-zinc-300 dark:border-zinc-600 active:bg-sky-500 active:border-sky-500 active:text-white"
+                            className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center"
                           >
-                            <Check className="h-3.5 w-3.5 opacity-0" />
+                            <span className="flex h-6 w-6 items-center justify-center rounded-lg border border-zinc-300 dark:border-zinc-600 active:bg-[var(--aether-accent)] active:border-[var(--aether-accent)] active:text-white transition-colors">
+                              <Check className="h-3.5 w-3.5 opacity-0" />
+                            </span>
                           </button>
                           <button
                             type="button"
                             onClick={() => openNoteMobile(note.id)}
-                            className="min-w-0 flex-1 text-left"
+                            className="min-w-0 flex-1 py-1.5 text-left"
                           >
-                            <div className="truncate text-sm text-zinc-800 dark:text-zinc-100">
-                              {block.content}
+                            <div className="truncate text-[14px] font-medium text-zinc-800 dark:text-zinc-100">
+                              {stripWikilinkBrackets(block.content)}
                             </div>
-                            <div className="truncate text-[11px] text-zinc-400">{note.title}</div>
+                            <div className="truncate text-[11.5px] text-zinc-400">{note.title}</div>
                           </button>
                         </div>
                       ))
@@ -863,20 +1146,23 @@ export function MobileShell() {
                 {upcomingReminders.length > 0 && (
                   <section className="space-y-2">
                     <h3 className="px-1 text-xs font-semibold text-zinc-500 dark:text-zinc-400">
-                      Lokale Erinnerungen
+                      Erinnerungen
                     </h3>
-                    <div className="overflow-hidden rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--aether-surface)] divide-y divide-zinc-100 dark:divide-white/[0.06]">
+                    <div className="overflow-hidden rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)] divide-y divide-[var(--aether-hairline)]">
                       {upcomingReminders.map((rem) => (
                         <button
                           key={rem.id}
                           type="button"
                           onClick={() => openNoteMobile(rem.id)}
-                          className="flex w-full items-center justify-between gap-2 px-4 py-3.5 text-left"
+                          className="flex w-full min-h-[52px] items-center justify-between gap-2 px-4 py-3 text-left active:bg-zinc-100 dark:active:bg-white/[0.05]"
                         >
-                          <span className="truncate text-sm font-medium text-zinc-800 dark:text-zinc-100">
-                            {rem.title}
+                          <span className="flex min-w-0 items-center gap-2.5">
+                            <Bell className="h-4 w-4 shrink-0 text-amber-500" />
+                            <span className="truncate text-sm font-medium text-zinc-800 dark:text-zinc-100">
+                              {rem.title}
+                            </span>
                           </span>
-                          <span className="shrink-0 text-xs text-amber-600 dark:text-amber-400 tabular-nums">
+                          <span className="shrink-0 text-xs font-medium text-amber-600 dark:text-amber-400 tabular-nums">
                             {rem.reminderAt
                               ? new Date(rem.reminderAt).toLocaleTimeString('de-DE', {
                                   hour: '2-digit',
@@ -889,46 +1175,104 @@ export function MobileShell() {
                     </div>
                   </section>
                 )}
+
+                {/* Mobile Serendipity Knowledge Pulse ("Aus deinem Archiv") */}
+                {serendipitySpotlight && (
+                  <section className="space-y-2">
+                    <div className="flex items-center gap-1.5 px-1 text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+                      <Lightbulb className="h-3.5 w-3.5 text-amber-500" />
+                      <span>Aus deinem Archiv</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openNoteMobile(serendipitySpotlight.note.id)}
+                      className="flex w-full items-center gap-3 rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)] p-3.5 text-left active:scale-[0.99] transition-transform"
+                    >
+                      <span
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-base leading-none ${
+                          getTintVisualTokens(serendipitySpotlight.note.tint).iconTile
+                        }`}
+                        aria-hidden="true"
+                      >
+                        {serendipitySpotlight.note.icon ? (
+                          serendipitySpotlight.note.icon
+                        ) : (
+                          <FileText className="h-4 w-4" />
+                        )}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-50">
+                          {serendipitySpotlight.note.title}
+                        </div>
+                        <div className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                          {serendipitySpotlight.reason}
+                        </div>
+                      </div>
+                      <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400" />
+                    </button>
+                  </section>
+                )}
               </div>
             )}
 
             {/* TAB 3: SUCHE (Dedicated First-Class Mobile Search) */}
             {activeTab === 'search' && (
-              <div className="px-4 pt-4 space-y-4">
+              <div className="px-4 pt-1 space-y-4">
+                <div>
+                  <h1 className="text-[28px] font-bold leading-tight tracking-[-0.015em] text-zinc-950 dark:text-zinc-50">
+                    Suche
+                  </h1>
+                  <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                    Durchsucht alle lokalen Notizen, Aufgaben &amp; Tags sofort
+                  </p>
+                </div>
+
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
                   <input
                     type="search"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Notizen, Aufgaben oder Tags suchen…"
+                    placeholder="Suchen nach Titel, Inhalt oder #Tag…"
                     aria-label="Mobile Suche"
-                    className="w-full min-h-[46px] rounded-2xl border border-zinc-200/80 dark:border-white/10 bg-[var(--aether-surface)] pl-10 pr-4 text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-sky-500/35"
+                    className="w-full min-h-[48px] rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)] pl-10 pr-10 text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:border-[var(--aether-accent)]/60 focus:outline-none"
                   />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Suchfeld leeren"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
                 </div>
 
-                {/* Horizontal Scrollable Tag Filter Chips */}
-                <div className="flex gap-1.5 overflow-x-auto pb-1">
-                  {allTags.slice(0, 10).map(({ tag }) => {
-                    const active = selectedTag === tag;
-                    return (
-                      <button
-                        key={tag}
-                        type="button"
-                        onClick={() => setSelectedTag(active ? null : tag)}
-                        className={`shrink-0 min-h-[36px] rounded-xl px-3 text-xs font-medium transition-colors ${
-                          active
-                            ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
-                            : 'border border-zinc-200/80 dark:border-white/10 bg-[var(--aether-surface)] text-zinc-600 dark:text-zinc-300'
-                        }`}
-                      >
-                        #{tag}
-                      </button>
-                    );
-                  })}
-                </div>
+                {/* Interactive Tag Filter Row */}
+                {allTags.length > 0 && (
+                  <div className="flex gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                    {allTags.slice(0, 10).map(({ tag }) => {
+                      const active = selectedTag === tag;
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => setSelectedTag(active ? null : tag)}
+                          className={`shrink-0 min-h-[36px] rounded-xl px-3 text-xs font-medium transition-colors ${
+                            active
+                              ? 'bg-[var(--aether-accent)] text-[var(--aether-accent-contrast)] font-semibold'
+                              : 'border border-[var(--aether-border)] bg-[var(--aether-surface)] text-zinc-600 dark:text-zinc-300'
+                          }`}
+                        >
+                          #{tag}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
-                <div className="overflow-hidden rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--aether-surface)] divide-y divide-zinc-100 dark:divide-white/[0.06]">
+                <div className="overflow-hidden rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)] divide-y divide-[var(--aether-hairline)]">
                   {filteredNotes.length === 0 ? (
                     <div className="p-8 text-center text-xs text-zinc-400">
                       Keine Treffer für deine Suche.
@@ -942,12 +1286,21 @@ export function MobileShell() {
 
             {/* TAB 4: ORDNER (Clean Drill-Down Directory) */}
             {activeTab === 'folders' && (
-              <div className="px-4 pt-4 space-y-5">
-                <section className="space-y-1.5">
-                  <div className="px-1 text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                    Bereiche
+              <div className="px-4 pt-1 space-y-5">
+                <div>
+                  <h1 className="text-[28px] font-bold leading-tight tracking-[-0.015em] text-zinc-950 dark:text-zinc-50">
+                    Ordner
+                  </h1>
+                  <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
+                    {folders.length} Ordner · {notes.filter((n) => !n.deleted).length} Notizen lokal
+                  </p>
+                </div>
+
+                <section className="space-y-2">
+                  <div className="px-1 text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+                    Sammlungen
                   </div>
-                  <div className="overflow-hidden rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--aether-surface)] divide-y divide-zinc-100 dark:divide-white/[0.06]">
+                  <div className="overflow-hidden rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)] divide-y divide-[var(--aether-hairline)]">
                     {[
                       {
                         label: 'Alle Notizen',
@@ -979,7 +1332,7 @@ export function MobileShell() {
                         },
                       },
                       {
-                        label: 'KI-Sperrzone (Privat)',
+                        label: 'Privat (KI-gesperrt)',
                         count: notes.filter((n) => !n.deleted && n.aiBlinded).length,
                         icon: <ShieldAlert className="h-4 w-4 text-rose-500" />,
                         onClick: () => {
@@ -1003,7 +1356,7 @@ export function MobileShell() {
                         key={row.label}
                         type="button"
                         onClick={row.onClick}
-                        className="flex w-full min-h-[52px] items-center justify-between px-4 py-3 text-left text-sm active:bg-zinc-100 dark:active:bg-white/[0.05]"
+                        className="flex w-full min-h-[54px] items-center justify-between px-4 py-3 text-left text-sm active:bg-zinc-100 dark:active:bg-white/[0.05]"
                       >
                         <span className="flex items-center gap-3 font-medium text-zinc-800 dark:text-zinc-100">
                           {row.icon}
@@ -1018,15 +1371,15 @@ export function MobileShell() {
                   </div>
                 </section>
 
-                <section className="space-y-1.5">
+                <section className="space-y-2">
                   <div className="flex items-center justify-between px-1">
-                    <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                      Ordner
+                    <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+                      Deine Ordner
                     </span>
                     <button
                       type="button"
                       onClick={() => setAddingFolder((v) => !v)}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-sky-600 dark:text-sky-400"
+                      className="inline-flex min-h-[36px] items-center gap-1 rounded-xl px-2 text-xs font-semibold text-[var(--aether-accent)]"
                     >
                       <FolderPlus className="h-3.5 w-3.5" />
                       Neu
@@ -1041,18 +1394,18 @@ export function MobileShell() {
                         value={newFolderName}
                         onChange={(e) => setNewFolderName(e.target.value)}
                         placeholder="Ordnername…"
-                        className="flex-1 min-h-[42px] rounded-xl border border-zinc-200 dark:border-white/10 bg-[var(--aether-surface)] px-3 text-sm"
+                        className="flex-1 min-h-[44px] rounded-xl border border-[var(--aether-border)] bg-[var(--aether-surface)] px-3.5 text-sm focus:border-[var(--aether-accent)]/60 focus:outline-none"
                       />
                       <button
                         type="submit"
-                        className="rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 px-3.5 text-xs font-medium"
+                        className="rounded-xl bg-[var(--aether-accent)] text-[var(--aether-accent-contrast)] px-4 text-xs font-semibold"
                       >
                         Anlegen
                       </button>
                     </form>
                   )}
 
-                  <div className="overflow-hidden rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--aether-surface)] divide-y divide-zinc-100 dark:divide-white/[0.06]">
+                  <div className="overflow-hidden rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)] divide-y divide-[var(--aether-hairline)]">
                     {folders.map((folder) => {
                       const count = notes.filter(
                         (n) => !n.deleted && n.folderId === folder.id
@@ -1066,7 +1419,7 @@ export function MobileShell() {
                             setSelectedFolderId(folder.id);
                             setActiveTab('notes');
                           }}
-                          className="flex w-full min-h-[52px] items-center justify-between px-4 py-3 text-left text-sm active:bg-zinc-100 dark:active:bg-white/[0.05]"
+                          className="flex w-full min-h-[54px] items-center justify-between px-4 py-3 text-left text-sm active:bg-zinc-100 dark:active:bg-white/[0.05]"
                         >
                           <span className="flex items-center gap-3 font-medium text-zinc-800 dark:text-zinc-100">
                             <FolderIcon className="h-4 w-4 text-zinc-400" />
@@ -1087,7 +1440,7 @@ export function MobileShell() {
         )}
       </main>
 
-      {/* Floating Liquid Glass Pill Navigation Bar + Circular Compose Button (Auto-hides on scroll down, reappears on scroll up) */}
+      {/* Floating Liquid Glass Pill Navigation Bar + Joyful Accent Compose FAB */}
       {!editingNote && (
         <motion.div
           data-testid="mobile-floating-nav"
@@ -1105,7 +1458,7 @@ export function MobileShell() {
             aria-label="Mobile Navigation"
             data-testid="mobile-pill-nav"
             data-scrubbing={scrubState.active ? 'true' : 'false'}
-            className={`liquid-glass-pill flex h-[60px] flex-1 max-w-[308px] items-center rounded-full p-1.5 select-none touch-none ${
+            className={`liquid-glass-pill flex h-[60px] flex-1 max-w-[304px] items-center rounded-full p-1.5 select-none touch-none ${
               navVisible ? 'pointer-events-auto' : 'pointer-events-none'
             }`}
           >
@@ -1141,7 +1494,6 @@ export function MobileShell() {
                     scrubState.active ? 'liquid-glass-lens-scrubbing' : 'liquid-glass-lens'
                   }`}
                 >
-                  {/* Subtle top specular glass light gleam */}
                   <span
                     className={`pointer-events-none absolute inset-x-3 top-[2px] h-[1.5px] rounded-full transition-opacity duration-150 ${
                       scrubState.active
@@ -1173,13 +1525,13 @@ export function MobileShell() {
                     aria-current={active ? 'page' : undefined}
                     className={`relative z-10 flex h-full flex-1 flex-col items-center justify-center gap-0.5 rounded-full transition-colors ${
                       active || underLens
-                        ? 'text-zinc-950 dark:text-white font-semibold'
+                        ? 'text-[var(--aether-accent)] font-semibold'
                         : 'text-zinc-500 dark:text-zinc-400'
                     }`}
                   >
                     <motion.span
                       animate={{
-                        scale: underLens ? 1.12 : active ? 1.03 : 0.96,
+                        scale: underLens ? 1.12 : active ? 1.04 : 0.96,
                         y: underLens ? -1.5 : 0,
                       }}
                       transition={SPRING_SNAPPY}
@@ -1201,21 +1553,109 @@ export function MobileShell() {
               type="button"
               onClick={() => setComposeSheetOpen(true)}
               aria-label="Neue Notiz verfassen"
-              className={`liquid-glass-pill flex h-[58px] w-[58px] shrink-0 items-center justify-center rounded-full text-zinc-900 dark:text-zinc-50 ${
+              className={`liquid-accent-fab flex h-[58px] w-[58px] shrink-0 items-center justify-center rounded-full ${
                 navVisible ? 'pointer-events-auto' : 'pointer-events-none'
               }`}
             >
-              <Plus className="h-5 w-5 stroke-[2.25]" />
+              <Plus className="h-6 w-6 stroke-[2.5]" />
             </motion.button>
           )}
         </motion.div>
       )}
 
+      {/* Mobile Per-Note Quick Action Sheet (1-Thumb Pin, Duplicate, Privacy, Trash) */}
+      <AnimatePresence>
+        {actionNote && (
+          <div
+            className="fixed inset-0 z-50 flex items-end bg-zinc-950/55 backdrop-blur-[2px]"
+            onClick={() => setActionNoteId(null)}
+          >
+            <motion.div
+              initial={{ y: '100%' }}
+              animate={{ y: 0 }}
+              exit={{ y: '100%' }}
+              transition={SPRING_BOUNCY}
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-label={`Aktionen für ${actionNote.title}`}
+              className="w-full rounded-t-3xl border-t border-[var(--aether-border)] bg-[var(--aether-surface)] p-5 pb-8 space-y-4"
+            >
+              <div className="mx-auto h-1.5 w-10 rounded-full bg-zinc-300 dark:bg-zinc-700" />
+              <div className="flex items-center gap-3">
+                <span
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-base ${
+                    getTintVisualTokens(actionNote.tint).iconTile
+                  }`}
+                >
+                  {actionNote.icon || <FileText className="h-4 w-4" />}
+                </span>
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-50">
+                    {actionNote.title}
+                  </div>
+                  <div className="text-xs text-zinc-500">
+                    {folderNameById[actionNote.folderId] ?? 'Alltag'} ·{' '}
+                    {formatRelativeTimeDe(actionNote.updatedAt)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="overflow-hidden rounded-2xl border border-[var(--aether-border)] divide-y divide-[var(--aether-hairline)] text-sm">
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateNote(actionNote.id, { pinned: !actionNote.pinned });
+                    setActionNoteId(null);
+                  }}
+                  className="flex w-full min-h-[52px] items-center gap-3 px-4 py-3 text-left font-medium text-zinc-800 dark:text-zinc-100 active:bg-zinc-100 dark:active:bg-white/[0.05]"
+                >
+                  <Pin className="h-4 w-4 text-amber-500" />
+                  {actionNote.pinned ? 'Von Angepinnt lösen' : 'Oben anpinnen'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    duplicateNote(actionNote.id);
+                    setActionNoteId(null);
+                  }}
+                  className="flex w-full min-h-[52px] items-center gap-3 px-4 py-3 text-left font-medium text-zinc-800 dark:text-zinc-100 active:bg-zinc-100 dark:active:bg-white/[0.05]"
+                >
+                  <CopyPlus className="h-4 w-4 text-zinc-400" />
+                  Notiz duplizieren
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateNote(actionNote.id, { aiBlinded: !actionNote.aiBlinded });
+                    setActionNoteId(null);
+                  }}
+                  className="flex w-full min-h-[52px] items-center gap-3 px-4 py-3 text-left font-medium text-zinc-800 dark:text-zinc-100 active:bg-zinc-100 dark:active:bg-white/[0.05]"
+                >
+                  <EyeOff className="h-4 w-4 text-rose-500" />
+                  {actionNote.aiBlinded ? 'KI-Sperre aufheben' : 'Als Privat (KI-gesperrt) markieren'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    deleteNote(actionNote.id);
+                    setActionNoteId(null);
+                  }}
+                  className="flex w-full min-h-[52px] items-center gap-3 px-4 py-3 text-left font-medium text-rose-500 active:bg-rose-500/10"
+                >
+                  <Trash2 className="h-4 w-4" />
+                  In den Papierkorb
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
       {/* Mobile Quick-Capture Bottom Sheet */}
       <AnimatePresence>
         {composeSheetOpen && (
           <div
-            className="fixed inset-0 z-50 flex items-end bg-zinc-950/55"
+            className="fixed inset-0 z-50 flex items-end bg-zinc-950/55 backdrop-blur-[2px]"
             onClick={() => setComposeSheetOpen(false)}
           >
             <motion.div
@@ -1226,11 +1666,56 @@ export function MobileShell() {
               onClick={(e) => e.stopPropagation()}
               role="dialog"
               aria-label="Schnelle Notiz erstellen"
-              className="w-full rounded-t-3xl border-t border-zinc-200/80 dark:border-white/10 bg-[var(--aether-surface)] p-5 pb-7 space-y-3"
+              className="w-full rounded-t-3xl border-t border-[var(--aether-border)] bg-[var(--aether-surface)] p-5 pb-7 space-y-3.5"
             >
               <div className="mx-auto h-1.5 w-10 rounded-full bg-zinc-300 dark:bg-zinc-700" />
+
+              {/* Mode Switcher + Tint Dots */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex rounded-xl bg-zinc-200/70 dark:bg-white/[0.06] p-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setQuickChecklist(false)}
+                    className={`rounded-lg px-3 py-1 font-medium transition-colors ${
+                      !quickChecklist
+                        ? 'bg-[var(--aether-surface)] text-zinc-950 dark:text-white shadow-xs'
+                        : 'text-zinc-500 dark:text-zinc-400'
+                    }`}
+                  >
+                    Notiz
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQuickChecklist(true)}
+                    className={`rounded-lg px-3 py-1 font-medium transition-colors ${
+                      quickChecklist
+                        ? 'bg-[var(--aether-surface)] text-zinc-950 dark:text-white shadow-xs'
+                        : 'text-zinc-500 dark:text-zinc-400'
+                    }`}
+                  >
+                    Checkliste
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {QUICK_TINTS.map((t) => (
+                    <button
+                      key={t.value}
+                      type="button"
+                      aria-label={`Farbe ${t.label}`}
+                      onClick={() => setQuickTint(t.value)}
+                      className={`h-4 w-4 rounded-full ${t.dot} transition-transform ${
+                        quickTint === t.value
+                          ? 'ring-2 ring-[var(--aether-accent)] ring-offset-2 ring-offset-[var(--aether-surface)] scale-110'
+                          : 'opacity-55'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
+
               {/* 1-Tap Quick Templates */}
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
                 <span className="inline-flex shrink-0 items-center gap-1 pr-1 text-[11px] font-medium text-zinc-400">
                   <Sparkles className="h-3 w-3 text-[var(--aether-accent)]" />
                   Vorlagen
@@ -1244,13 +1729,14 @@ export function MobileShell() {
                       setComposeSheetOpen(false);
                       if (created) openNoteMobile(created.id);
                     }}
-                    className="inline-flex shrink-0 min-h-[34px] items-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-white/10 bg-zinc-100/70 dark:bg-white/[0.05] px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200 active:scale-95 transition-transform"
+                    className="inline-flex shrink-0 min-h-[34px] items-center gap-1.5 rounded-xl border border-[var(--aether-border)] bg-[var(--aether-bg)]/70 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200 active:scale-95 transition-transform"
                   >
                     <span aria-hidden="true">{tpl.icon}</span>
                     {tpl.name}
                   </button>
                 ))}
               </div>
+
               <form onSubmit={handleQuickCreate} className="space-y-3">
                 <input
                   type="text"
@@ -1259,7 +1745,7 @@ export function MobileShell() {
                   onChange={(e) => setQuickTitle(e.target.value)}
                   placeholder="Titel…"
                   aria-label="Titel der neuen Notiz"
-                  className="w-full bg-transparent text-base font-semibold text-zinc-900 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none"
+                  className="w-full bg-transparent text-lg font-semibold text-zinc-900 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none"
                 />
                 <textarea
                   rows={4}
@@ -1273,40 +1759,53 @@ export function MobileShell() {
                   aria-label="Inhalt der neuen Notiz"
                   className="w-full resize-none bg-transparent text-sm leading-relaxed text-zinc-700 dark:text-zinc-200 placeholder:text-zinc-400 focus:outline-none"
                 />
-                <div className="flex items-center justify-between pt-2 border-t border-zinc-200/70 dark:border-white/[0.08]">
+
+                {/* Folder selector strip */}
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  {folders.map((f) => {
+                    const active = (quickFolderId || selectedFolderId || folders[0]?.id) === f.id;
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setQuickFolderId(f.id)}
+                        className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                          active
+                            ? 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent)]'
+                            : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+                        }`}
+                      >
+                        {f.name}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--aether-hairline)]">
                   <button
                     type="button"
-                    onClick={() => setQuickChecklist((v) => !v)}
-                    className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 text-xs font-medium ${
-                      quickChecklist
-                        ? 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent)]'
-                        : 'text-zinc-500'
-                    }`}
+                    onClick={() => {
+                      setComposeSheetOpen(false);
+                      const created = createNote({
+                        title: quickTitle.trim() || 'Neue Notiz',
+                        folderId: quickFolderId || selectedFolderId || folders[0]?.id,
+                        tint: quickTint,
+                      });
+                      setQuickTitle('');
+                      setQuickBody('');
+                      setQuickTint('neutral');
+                      openNoteMobile(created.id);
+                    }}
+                    className="min-h-[44px] rounded-xl px-3 text-xs font-medium text-zinc-500 dark:text-zinc-400"
                   >
-                    <CheckSquare className="h-4 w-4" />
-                    Checkliste
+                    Vollbild-Editor
                   </button>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setComposeSheetOpen(false);
-                        const created = createNote({ title: quickTitle.trim() || 'Neue Notiz' });
-                        setQuickTitle('');
-                        setQuickBody('');
-                        openNoteMobile(created.id);
-                      }}
-                      className="min-h-[40px] rounded-xl px-3 text-xs font-medium text-zinc-500"
-                    >
-                      Vollbild-Editor
-                    </button>
-                    <button
-                      type="submit"
-                      className="min-h-[40px] rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 px-4 text-xs font-semibold"
-                    >
-                      Speichern
-                    </button>
-                  </div>
+                  <button
+                    type="submit"
+                    className="min-h-[44px] flex-1 max-w-[180px] rounded-xl bg-[var(--aether-accent)] text-[var(--aether-accent-contrast)] px-4 text-xs font-semibold active:scale-[0.98] transition-transform"
+                  >
+                    Speichern
+                  </button>
                 </div>
               </form>
             </motion.div>
@@ -1314,11 +1813,11 @@ export function MobileShell() {
         )}
       </AnimatePresence>
 
-      {/* Mobile Bottom Sheet: Tresor, Sync, MCP & Erweiterte Ansichten */}
+      {/* Mobile Bottom Sheet: Consumer-Friendly Vault, Views & Settings */}
       <AnimatePresence>
         {sheetOpen && (
           <div
-            className="fixed inset-0 z-50 flex items-end bg-zinc-950/55"
+            className="fixed inset-0 z-50 flex items-end bg-zinc-950/55 backdrop-blur-[2px]"
             onClick={() => setSheetOpen(false)}
           >
             <motion.div
@@ -1329,110 +1828,43 @@ export function MobileShell() {
               onClick={(e) => e.stopPropagation()}
               role="dialog"
               aria-label="Tresor und Werkzeuge"
-              className="w-full rounded-t-3xl border-t border-zinc-200/80 dark:border-white/10 bg-[var(--aether-surface)] p-5 pb-8 space-y-4"
+              className="w-full max-h-[85dvh] overflow-y-auto rounded-t-3xl border-t border-[var(--aether-border)] bg-[var(--aether-surface)] p-5 pb-8 space-y-5"
             >
               <div className="mx-auto h-1.5 w-10 rounded-full bg-zinc-300 dark:bg-zinc-700" />
+
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <AetherLogo size={28} />
+                <div className="flex items-center gap-3">
+                  <AetherLogo size={30} />
                   <div>
-                    <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
+                    <h2 className="text-[15px] font-bold text-zinc-900 dark:text-zinc-50">
                       Aether Vault
                     </h2>
-                    <p className="text-xs text-zinc-500">100 % lokal · 0 Cloud-Calls</p>
+                    <p className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
+                      100 % lokal auf deinem Gerät
+                    </p>
                   </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    toggleTheme();
-                  }}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-white/10 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200"
+                  onClick={toggleTheme}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[var(--aether-border)] bg-[var(--aether-bg)]/60 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200"
                 >
                   {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
                   {theme === 'dark' ? 'Hell' : 'Dunkel'}
                 </button>
               </div>
 
-              <div className="overflow-hidden rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] divide-y divide-zinc-100 dark:divide-white/[0.06] text-sm">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSheetOpen(false);
-                    openSettings('general');
-                  }}
-                  className="flex w-full min-h-[50px] items-center justify-between px-4 py-3 text-left"
-                >
-                  <span className="flex items-center gap-3 font-medium">
-                    <Settings className="h-4 w-4 text-[var(--aether-accent)]" />
-                    Einstellungen
-                  </span>
-                  <ChevronRight className="h-4 w-4 text-zinc-400" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSheetOpen(false);
-                    setSecurityModalOpen(true);
-                  }}
-                  className="flex w-full min-h-[50px] items-center justify-between px-4 py-3 text-left"
-                >
-                  <span className="flex items-center gap-3 font-medium">
-                    <ShieldCheck className="h-4 w-4 text-emerald-500" />
-                    Privatsphäre &amp; Verschlüsselung
-                  </span>
-                  <ChevronRight className="h-4 w-4 text-zinc-400" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSheetOpen(false);
-                    setP2pModalOpen(true);
-                  }}
-                  className="flex w-full min-h-[50px] items-center justify-between px-4 py-3 text-left"
-                >
-                  <span className="flex items-center gap-3 font-medium">
-                    <Wifi className="h-4 w-4 text-sky-500" />
-                    P2P-Geräte-Sync (QR &amp; Mesh)
-                  </span>
-                  <ChevronRight className="h-4 w-4 text-zinc-400" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSheetOpen(false);
-                    setMcpModalOpen(true);
-                  }}
-                  className="flex w-full min-h-[50px] items-center justify-between px-4 py-3 text-left"
-                >
-                  <span className="flex items-center gap-3 font-medium">
-                    <Bot className="h-4 w-4 text-violet-500" />
-                    Zero-Trust MCP &amp; KI-Agenten
-                  </span>
-                  <span className="flex items-center gap-1.5 text-xs text-zinc-400">
-                    {pendingApprovalsCount > 0 && (
-                      <span className="rounded-md bg-amber-500 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                        {pendingApprovalsCount}
-                      </span>
-                    )}
-                    <ChevronRight className="h-4 w-4" />
-                  </span>
-                </button>
-              </div>
-
+              {/* Studio Views */}
               <div className="space-y-2">
-                <div className="px-1 text-xs font-medium text-zinc-500">
-                  Erweiterte Desktop-Ansichten
+                <div className="px-1 text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+                  Studio-Ansichten
                 </div>
                 <div className="grid grid-cols-3 gap-2 text-xs">
                   {(
                     [
-                      { id: 'database', label: 'Bases', icon: <Table2 className="h-4 w-4" /> },
-                      { id: 'graph', label: 'Graph', icon: <GitBranch className="h-4 w-4" /> },
-                      { id: 'canvas', label: 'Canvas', icon: <Waypoints className="h-4 w-4" /> },
+                      { id: 'database', label: 'Datenbank', icon: <Table2 className="h-4 w-4 text-sky-500" /> },
+                      { id: 'graph', label: 'Graph', icon: <GitBranch className="h-4 w-4 text-violet-500" /> },
+                      { id: 'canvas', label: 'Canvas', icon: <Waypoints className="h-4 w-4 text-emerald-500" /> },
                     ] as const
                   ).map((ext) => (
                     <button
@@ -1443,12 +1875,139 @@ export function MobileShell() {
                         setEditingNoteId(null);
                         setExtraView(ext.id);
                       }}
-                      className="flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] text-zinc-700 dark:text-zinc-200"
+                      className="flex min-h-[60px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-bg)]/60 font-medium text-zinc-800 dark:text-zinc-100 active:scale-[0.97] transition-transform"
                     >
                       {ext.icon}
                       <span>{ext.label}</span>
                     </button>
                   ))}
+                </div>
+              </div>
+
+              {/* Consumer-Friendly Settings & Protection Group */}
+              <div className="space-y-2">
+                <div className="px-1 text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+                  Einstellungen &amp; Schutz
+                </div>
+                <div className="overflow-hidden rounded-2xl border border-[var(--aether-border)] divide-y divide-[var(--aether-hairline)] text-sm">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSheetOpen(false);
+                      openSettings('general');
+                    }}
+                    className="flex w-full min-h-[54px] items-center justify-between px-4 py-3 text-left active:bg-zinc-100 dark:active:bg-white/[0.05]"
+                  >
+                    <span className="flex items-center gap-3">
+                      <Settings className="h-4 w-4 text-[var(--aether-accent)]" />
+                      <span>
+                        <span className="block font-medium text-zinc-900 dark:text-zinc-100">
+                          Einstellungen
+                        </span>
+                        <span className="block text-[11px] text-zinc-500">
+                          Farben, Schriftgröße &amp; Export
+                        </span>
+                      </span>
+                    </span>
+                    <ChevronRight className="h-4 w-4 text-zinc-400" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSheetOpen(false);
+                      setSecurityModalOpen(true);
+                    }}
+                    className="flex w-full min-h-[54px] items-center justify-between px-4 py-3 text-left active:bg-zinc-100 dark:active:bg-white/[0.05]"
+                  >
+                    <span className="flex items-center gap-3">
+                      <ShieldCheck className="h-4 w-4 text-emerald-500" />
+                      <span>
+                        <span className="block font-medium text-zinc-900 dark:text-zinc-100">
+                          Privatsphäre &amp; Tresor
+                        </span>
+                        <span className="block text-[11px] text-zinc-500">
+                          Passwort-Sperre &amp; AES-256-Backup
+                        </span>
+                      </span>
+                    </span>
+                    <ChevronRight className="h-4 w-4 text-zinc-400" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSheetOpen(false);
+                      setP2pModalOpen(true);
+                    }}
+                    className="flex w-full min-h-[54px] items-center justify-between px-4 py-3 text-left active:bg-zinc-100 dark:active:bg-white/[0.05]"
+                  >
+                    <span className="flex items-center gap-3">
+                      <Wifi className="h-4 w-4 text-sky-500" />
+                      <span>
+                        <span className="block font-medium text-zinc-900 dark:text-zinc-100">
+                          Geräte verbinden (P2P)
+                        </span>
+                        <span className="block text-[11px] text-zinc-500">
+                          Direkter Abgleich per QR ohne Cloud
+                        </span>
+                      </span>
+                    </span>
+                    <ChevronRight className="h-4 w-4 text-zinc-400" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSheetOpen(false);
+                      onOpenImportHub?.();
+                    }}
+                    className="flex w-full min-h-[54px] items-center justify-between px-4 py-3 text-left active:bg-zinc-100 dark:active:bg-white/[0.05]"
+                  >
+                    <span className="flex items-center gap-3">
+                      <FolderSync className="h-4 w-4 text-emerald-500" />
+                      <span>
+                        <span className="block font-medium text-zinc-900 dark:text-zinc-100">
+                          Ordner-Sync, Kalender &amp; Import
+                        </span>
+                        <span className="block text-[11px] text-zinc-500">
+                          Lokale Ordner, .ics-Termine &amp; Markdown
+                        </span>
+                      </span>
+                    </span>
+                    <ChevronRight className="h-4 w-4 text-zinc-400" />
+                  </button>
+
+                  <PWAInstallButton variant="row" />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSheetOpen(false);
+                      setMcpModalOpen(true);
+                    }}
+                    className="flex w-full min-h-[54px] items-center justify-between px-4 py-3 text-left active:bg-zinc-100 dark:active:bg-white/[0.05]"
+                  >
+                    <span className="flex items-center gap-3">
+                      <Bot className="h-4 w-4 text-violet-500" />
+                      <span>
+                        <span className="block font-medium text-zinc-900 dark:text-zinc-100">
+                          KI-Assistenten (MCP)
+                        </span>
+                        <span className="block text-[11px] text-zinc-500">
+                          Zugriffsregeln &amp; Freigaben steuern
+                        </span>
+                      </span>
+                    </span>
+                    <span className="flex items-center gap-1.5 text-xs text-zinc-400">
+                      {pendingApprovalsCount > 0 && (
+                        <span className="rounded-md bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                          {pendingApprovalsCount}
+                        </span>
+                      )}
+                      <ChevronRight className="h-4 w-4" />
+                    </span>
+                  </button>
                 </div>
               </div>
             </motion.div>

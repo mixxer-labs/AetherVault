@@ -4,9 +4,11 @@ import {
   Bot,
   CalendarDays,
   FileText,
+  FolderSync,
   GitBranch,
   LayoutGrid,
   Lock,
+  Mic,
   Moon,
   Plus,
   Search,
@@ -15,11 +17,13 @@ import {
   Sparkles,
   Sun,
   Table2,
+  Timer,
   Trash2,
   Waypoints,
   Wifi,
 } from 'lucide-react';
 import { useVault } from '../context/VaultContext';
+import { useFocusTimer } from '../context/FocusTimerContext';
 import { extractPlainTextFromBlocks } from '../services/markdownCodec';
 import { NOTE_TEMPLATES } from '../utils/noteStats';
 import { SPRING_BOUNCY } from '../utils/motion';
@@ -34,7 +38,12 @@ interface PaletteItem {
   run: () => void;
 }
 
-export function CommandPalette() {
+interface CommandPaletteProps {
+  onOpenVoice?: () => void;
+  onOpenImportHub?: () => void;
+}
+
+export function CommandPalette({ onOpenVoice, onOpenImportHub }: CommandPaletteProps) {
   const {
     commandPaletteOpen,
     setCommandPaletteOpen,
@@ -52,6 +61,7 @@ export function CommandPalette() {
     setP2pModalOpen,
     setMcpModalOpen,
   } = useVault();
+  const { toggleRunning, running, setPanelOpen } = useFocusTimer();
 
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -75,6 +85,33 @@ export function CommandPalette() {
           const n = createNote({ title: 'Neue Notiz' });
           openNoteInEditor(n.id);
         },
+      },
+      {
+        id: 'act-voice',
+        label: 'Sprachnotiz & Brain-Dump starten',
+        subtitle: 'Sprechen oder frei schreiben – wird lokal strukturiert',
+        group: 'Aktionen',
+        icon: <Mic className="h-4 w-4 text-rose-500" />,
+        run: () => onOpenVoice?.(),
+      },
+      {
+        id: 'act-focus',
+        label: running ? 'Deep-Focus Timer pausieren' : 'Deep-Focus Timer starten',
+        subtitle: 'Pomodoro-Sprint mit offline Klangwelt',
+        group: 'Aktionen',
+        icon: <Timer className="h-4 w-4 text-[var(--aether-accent)]" />,
+        run: () => {
+          toggleRunning();
+          setPanelOpen(true);
+        },
+      },
+      {
+        id: 'act-import-hub',
+        label: 'Ordner-Sync, Kalender (.ics) & Offline-App',
+        subtitle: 'Lokale Ordner verbinden, Termine importieren & PWA installieren',
+        group: 'Aktionen',
+        icon: <FolderSync className="h-4 w-4 text-emerald-500" />,
+        run: () => onOpenImportHub?.(),
       },
       {
         id: 'act-cards',

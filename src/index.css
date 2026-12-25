@@ -3,46 +3,48 @@
 
 @layer base {
   :root {
-    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", system-ui, sans-serif;
-    --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+    --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
 
-    /* Crisp Warm Paper Light Theme */
-    --aether-bg: #F6F6F4;
-    --aether-sidebar: #EFEFED;
+    /* Crisp Warm Studio Paper Light Theme */
+    --aether-bg: #F6F6F3;
+    --aether-sidebar: #EFEFEB;
+    --aether-list-bg: #FAF9F7;
     --aether-surface: #FFFFFF;
     --aether-surface-strong: rgba(255, 255, 255, 0.94);
     --aether-editor-bg: #FFFFFF;
-    --aether-border: rgba(15, 23, 42, 0.08);
-    --aether-hairline: rgba(15, 23, 42, 0.06);
-    --aether-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 4px 16px rgba(15, 23, 42, 0.03);
-    --aether-text: #18181B;
-    --aether-text-muted: #71717A;
-    --aether-ink: #18181B;
-    --aether-muted: #71717A;
+    --aether-border: rgba(20, 21, 26, 0.08);
+    --aether-hairline: rgba(20, 21, 26, 0.055);
+    --aether-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 20px rgba(15, 23, 42, 0.035);
+    --aether-text: #141519;
+    --aether-text-muted: #676A73;
+    --aether-ink: #141519;
+    --aether-muted: #676A73;
     --aether-accent: #2563EB;
-    --aether-accent-soft: rgba(37, 99, 235, 0.12);
+    --aether-accent-soft: rgba(37, 99, 235, 0.11);
     --aether-accent-contrast: #FFFFFF;
-    --aether-editor-font-size: 15px;
+    --aether-editor-font-size: 15.5px;
     --aether-editor-max-width: 720px;
   }
 
   .dark {
-    /* Calm Matte Graphite Dark Theme (Zero Glow) */
-    --aether-bg: #111215;
-    --aether-sidebar: #16181D;
-    --aether-surface: #1A1C22;
-    --aether-surface-strong: rgba(26, 28, 34, 0.96);
-    --aether-editor-bg: #14161B;
+    /* Refined Obsidian Craft Dark Theme (Deep layered slate, calm & tactile) */
+    --aether-bg: #0D0F13;
+    --aether-sidebar: #111319;
+    --aether-list-bg: #13161D;
+    --aether-surface: #181B22;
+    --aether-surface-strong: rgba(24, 27, 34, 0.94);
+    --aether-editor-bg: #12141A;
     --aether-border: rgba(255, 255, 255, 0.08);
-    --aether-hairline: rgba(255, 255, 255, 0.06);
-    --aether-shadow: 0 1px 2px rgba(0, 0, 0, 0.24), 0 8px 24px rgba(0, 0, 0, 0.18);
-    --aether-text: #F4F4F5;
-    --aether-text-muted: #A1A1AA;
-    --aether-ink: #F4F4F5;
-    --aether-muted: #A1A1AA;
+    --aether-hairline: rgba(255, 255, 255, 0.055);
+    --aether-shadow: 0 1px 2px rgba(0, 0, 0, 0.32), 0 10px 28px rgba(0, 0, 0, 0.24);
+    --aether-text: #F4F5F7;
+    --aether-text-muted: #989CA8;
+    --aether-ink: #F4F5F7;
+    --aether-muted: #989CA8;
     --aether-accent: #38BDF8;
-    --aether-accent-soft: rgba(56, 189, 248, 0.15);
-    --aether-accent-contrast: #09090B;
+    --aether-accent-soft: rgba(56, 189, 248, 0.14);
+    --aether-accent-contrast: #09111A;
   }
 
   /* Unified CI Accent Palettes */
@@ -65,7 +67,7 @@
   .dark[data-accent="emerald"] {
     --aether-accent: #34D399;
     --aether-accent-soft: rgba(52, 211, 153, 0.15);
-    --aether-accent-contrast: #09090B;
+    --aether-accent-contrast: #052016;
   }
 
   :root[data-accent="amber"] {
@@ -76,18 +78,18 @@
   .dark[data-accent="amber"] {
     --aether-accent: #FBBF24;
     --aether-accent-soft: rgba(251, 191, 36, 0.15);
-    --aether-accent-contrast: #09090B;
+    --aether-accent-contrast: #1C1202;
   }
 
   /* Editor Typography & Reading Width Preferences */
   :root[data-editor-size="compact"] {
-    --aether-editor-font-size: 13.5px;
+    --aether-editor-font-size: 14px;
   }
   :root[data-editor-size="normal"] {
-    --aether-editor-font-size: 15px;
+    --aether-editor-font-size: 15.5px;
   }
   :root[data-editor-size="large"] {
-    --aether-editor-font-size: 17px;
+    --aether-editor-font-size: 17.5px;
   }
 
   :root[data-editor-width="focused"] {
@@ -115,6 +117,13 @@
     color: var(--aether-text);
     overflow-x: hidden;
     -webkit-tap-highlight-color: transparent;
+    text-rendering: optimizeLegibility;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
   }
 
   code,
@@ -133,37 +142,57 @@
 
 .liquid-glass-strong {
   background: var(--aether-surface-strong);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
   border: 1px solid var(--aether-border);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.14);
 }
 
 .dark .liquid-glass-strong {
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.52);
 }
 
 /* Subtle Liquid Glass capsule for floating mobile pill navigation (zero neon glow) */
 .liquid-glass-pill {
-  background: rgba(255, 255, 255, 0.72);
-  backdrop-filter: blur(24px) saturate(185%);
-  -webkit-backdrop-filter: blur(24px) saturate(185%);
-  border: 1px solid rgba(255, 255, 255, 0.86);
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.90);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
     inset 0 -1px 0 rgba(15, 23, 42, 0.04),
-    0 10px 28px rgba(15, 23, 42, 0.10),
+    0 12px 30px rgba(15, 23, 42, 0.11),
     0 2px 6px rgba(15, 23, 42, 0.05);
 }
 
 .dark .liquid-glass-pill {
-  background: rgba(24, 26, 32, 0.72);
+  background: rgba(22, 25, 33, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.18),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.25),
-    0 12px 32px rgba(0, 0, 0, 0.42),
-    0 2px 8px rgba(0, 0, 0, 0.24);
+    inset 0 -1px 0 rgba(0, 0, 0, 0.30),
+    0 14px 34px rgba(0, 0, 0, 0.48),
+    0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+/* Accent Floating Compose Button with refined specular glass edge */
+.liquid-accent-fab {
+  background: var(--aether-accent);
+  color: var(--aether-accent-contrast);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    0 10px 26px rgba(15, 23, 42, 0.24),
+    0 2px 6px rgba(15, 23, 42, 0.12);
+}
+
+/* Hide native scrollbar on clean horizontal carousels */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 /* Tactile iOS 26 Liquid Glass Refraction Droplet (resting & active finger-scrub lens) */
