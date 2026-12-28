@@ -18,18 +18,27 @@ test('extractWikilinksFromBlocks finds unique wikilinks across block types', () 
 });
 
 test('noteToMarkdown -> parseMarkdownNote roundtrips metadata and structured blocks losslessly', () => {
-  const seed = createSeedNotes();
-  const arch = seed.find((n) => n.id === 'note-architektur')!;
-  const md = noteToMarkdown(arch, 'Wissen');
+  const fixture = {
+    ...createSeedNotes()[0],
+    id: 'note-fixture-roundtrip',
+    title: 'Architektur: Datenschutz & P2P',
+    objectType: 'Wissen' as const,
+    tags: ['kryptografie', 'p2p'],
+    blocks: [
+      { id: 'c1', type: 'columns' as const, content: '', leftColumn: 'Links', rightColumn: 'Rechts' },
+      { id: 'c2', type: 'code' as const, language: 'typescript', content: 'export const ok = true;' },
+    ],
+  };
+  const md = noteToMarkdown(fixture, 'Wissen');
 
   assert.match(md, /title: "Architektur: Datenschutz & P2P"/);
   assert.match(md, /:::columns/);
   assert.match(md, /```typescript/);
 
   const reparsed = parseMarkdownNote(md, 'folder-wissen');
-  assert.equal(reparsed.title, arch.title);
+  assert.equal(reparsed.title, fixture.title);
   assert.equal(reparsed.objectType, 'Wissen');
-  assert.deepEqual(reparsed.tags, arch.tags);
+  assert.deepEqual(reparsed.tags, fixture.tags);
   assert.equal(reparsed.blocks.some((b) => b.type === 'columns'), true);
   assert.equal(reparsed.blocks.some((b) => b.type === 'code'), true);
 });

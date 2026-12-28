@@ -17,13 +17,16 @@ export default defineConfig(() => {
           id: '/',
           name: 'Aether Vault',
           short_name: 'AetherVault',
-          description: 'Vollständig lokaler, Ende-zu-Ende-verschlüsselter Wissens-, Notizen- und Fokus-Tresor.',
+          description: 'Private Notizen, Checklisten, Tagesfokus und Sprachdiktat – 100 % offline und verschlüsselt auf deinem Gerät.',
           theme_color: '#0D0F13',
           background_color: '#0D0F13',
           display: 'standalone',
+          orientation: 'any',
+          dir: 'ltr',
           start_url: '/',
           scope: '/',
           lang: 'de',
+          categories: ['productivity', 'utilities', 'lifestyle'],
           icons: [
             {
               src: '/pwa-192x192.png',
@@ -44,6 +47,38 @@ export default defineConfig(() => {
               purpose: 'maskable',
             },
           ],
+          shortcuts: [
+            {
+              name: 'Neue Notiz',
+              short_name: 'Neue Notiz',
+              description: 'Sofort einen neuen Gedanken erfassen',
+              url: '/?action=new-note',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Sprachnotiz',
+              short_name: 'Diktat',
+              description: 'Per Stimme diktieren und lokal strukturieren',
+              url: '/?action=voice',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Heute & Fokus',
+              short_name: 'Heute',
+              description: 'Tagesfortschritt, Aufgaben & Fokus-Timer öffnen',
+              url: '/?action=today',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+          ],
+          share_target: {
+            action: '/',
+            method: 'GET',
+            params: {
+              title: 'share_title',
+              text: 'share_text',
+              url: 'share_url',
+            },
+          },
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],

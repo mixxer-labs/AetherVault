@@ -3,7 +3,6 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowLeft,
   Bell,
-  Bot,
   CalendarDays,
   Check,
   CheckSquare,
@@ -27,6 +26,7 @@ import {
   RotateCcw,
   Search,
   Settings,
+  Share2,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -52,6 +52,7 @@ import {
 } from '../utils/consumerFormat';
 import { computeSerendipitySpotlight } from '../utils/knowledgePulse';
 import { formatFocusCountdown } from '../utils/focusTimer';
+import { formatNoteForShare } from '../utils/playStoreLaunch';
 import { SPRING_BOUNCY, SPRING_FLUID, SPRING_SNAPPY } from '../utils/motion';
 import { computePillScrubState } from '../utils/pillScrub';
 import { resolveScrollNavVisibility } from '../utils/scrollNav';
@@ -80,9 +81,18 @@ const QUICK_TINTS: { value: CardTint; dot: string; label: string }[] = [
 interface MobileShellProps {
   onOpenVoice?: () => void;
   onOpenImportHub?: () => void;
+  launchNoteId?: string | null;
+  launchTab?: 'notes' | 'today' | null;
+  onConsumeLaunch?: () => void;
 }
 
-export function MobileShell({ onOpenVoice, onOpenImportHub }: MobileShellProps) {
+export function MobileShell({
+  onOpenVoice,
+  onOpenImportHub,
+  launchNoteId = null,
+  launchTab = null,
+  onConsumeLaunch,
+}: MobileShellProps) {
   const {
     theme,
     toggleTheme,
@@ -116,8 +126,6 @@ export function MobileShell({ onOpenVoice, onOpenImportHub }: MobileShellProps) 
     openSettings,
     setSecurityModalOpen,
     setP2pModalOpen,
-    setMcpModalOpen,
-    mcpApprovals,
     pushToast,
   } = useVault();
 
@@ -129,6 +137,90 @@ export function MobileShell({ onOpenVoice, onOpenImportHub }: MobileShellProps) 
   const [actionNoteId, setActionNoteId] = useState<string | null>(null);
   const [navVisible, setNavVisible] = useState(true);
   const [scrolledHeader, setScrolledHeader] = useState(false);
+
+  // Android Launch Shortcut / Share Target handoff
+  useEffect(() => {
+    if (launchNoteId) {
+      setActiveNoteId(launchNoteId);
+      setEditingNoteId(launchNoteId);
+      setExtraView(null);
+      onConsumeLaunch?.();
+    } else if (launchTab) {
+      setActiveTab(launchTab);
+      setEditingNoteId(null);
+      setExtraView(null);
+      onConsumeLaunch?.();
+    }
+  }, [launchNoteId, launchTab, onConsumeLaunch, setActiveNoteId]);
+
+  // Android System Back-Button / Gesture History Support (prevents accidental app exit)
+  const backStackDepthRef = useRef(0);
+  const ignoreNextPopRef = useRef(false);
+  const hasOverlayOpen = Boolean(
+    editingNoteId || extraView || sheetOpen || composeSheetOpen || actionNoteId
+  );
+  const prevOverlayRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (hasOverlayOpen && !prevOverlayRef.current) {
+      try {
+        window.history.pushState({ aetherMobileLayer: true }, '');
+        backStackDepthRef.current += 1;
+      } catch {
+        // ignore restricted history environments
+      }
+    } else if (!hasOverlayOpen && prevOverlayRef.current && backStackDepthRef.current > 0) {
+      backStackDepthRef.current = Math.max(0, backStackDepthRef.current - 1);
+      if (window.history.state?.aetherMobileLayer) {
+        ignoreNextPopRef.current = true;
+        window.history.back();
+      }
+    }
+    prevOverlayRef.current = hasOverlayOpen;
+  }, [hasOverlayOpen]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      if (ignoreNextPopRef.current) {
+        ignoreNextPopRef.current = false;
+        return;
+      }
+      backStackDepthRef.current = Math.max(0, backStackDepthRef.current - 1);
+      if (actionNoteId) {
+        setActionNoteId(null);
+      } else if (composeSheetOpen) {
+        setComposeSheetOpen(false);
+      } else if (sheetOpen) {
+        setSheetOpen(false);
+      } else if (editingNoteId) {
+        setEditingNoteId(null);
+      } else if (extraView) {
+        setExtraView(null);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [actionNoteId, composeSheetOpen, sheetOpen, editingNoteId, extraView]);
+
+  const handleShareNote = async (note: VaultNote) => {
+    const payload = formatNoteForShare(note);
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        await navigator.share({ title: payload.title, text: payload.text });
+        return;
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+    }
+    try {
+      await navigator.clipboard?.writeText(payload.text);
+      pushToast('Notiz kopiert', 'Bereit zum Teilen in jeder App.', 'success');
+    } catch {
+      pushToast('Teilen bereit', 'Markiere den Text direkt im Editor zum Kopieren.', 'info');
+    }
+  };
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const lastScrollYRef = useRef(0);
@@ -287,7 +379,6 @@ export function MobileShell({ onOpenVoice, onOpenImportHub }: MobileShellProps) 
   const todayIso = getTodayIso();
   const [selectedMobileDate, setSelectedMobileDate] = useState(todayIso);
   const [quickTaskText, setQuickTaskText] = useState('');
-  const pendingApprovalsCount = mcpApprovals.filter((a) => a.status === 'pending').length;
 
   const greeting = getTimeOfDayGreetingDe(new Date().getHours());
   const dailyProgress = useMemo(() => computeDailyProgress(notes), [notes]);
@@ -634,9 +725,9 @@ export function MobileShell({ onOpenVoice, onOpenImportHub }: MobileShellProps) 
       data-testid="mobile-scroll-container"
       className="flex h-[100dvh] w-full flex-col overflow-y-auto overscroll-y-contain bg-[var(--aether-bg)] text-[var(--aether-text)]"
     >
-      {/* Compact iOS-Style Dynamic Top Bar (48px — stays well within 15% mobile sticky cap) */}
+      {/* Compact Dynamic Top Bar with Android Safe-Area Top Support */}
       <header
-        className={`sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between px-3 transition-colors duration-200 ${
+        className={`sticky top-0 z-30 flex min-h-12 shrink-0 items-center justify-between px-3 pt-[env(safe-area-inset-top)] transition-colors duration-200 ${
           scrolledHeader || editingNote || extraView
             ? 'border-b border-[var(--aether-border)] bg-[var(--aether-bg)]/88 backdrop-blur-xl'
             : 'border-b border-transparent bg-[var(--aether-bg)]'
@@ -670,6 +761,16 @@ export function MobileShell({ onOpenVoice, onOpenImportHub }: MobileShellProps) 
         </div>
 
         <div className="flex items-center gap-0.5">
+          {editingNote && (
+            <button
+              type="button"
+              onClick={() => void handleShareNote(editingNote)}
+              aria-label="Aktuelle Notiz teilen"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-zinc-500 dark:text-zinc-400 active:bg-zinc-200/70 dark:active:bg-white/10"
+            >
+              <Share2 className="h-[18px] w-[18px]" />
+            </button>
+          )}
           {!editingNote && !extraView && (
             <>
               <button
@@ -703,9 +804,6 @@ export function MobileShell({ onOpenVoice, onOpenImportHub }: MobileShellProps) 
             className="relative inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-zinc-600 dark:text-zinc-300 active:bg-zinc-200/70 dark:active:bg-white/10"
           >
             <MoreHorizontal className="h-5 w-5" />
-            {pendingApprovalsCount > 0 && (
-              <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-amber-500" />
-            )}
           </button>
         </div>
       </header>
@@ -791,7 +889,7 @@ export function MobileShell({ onOpenVoice, onOpenImportHub }: MobileShellProps) 
                             role="tab"
                             aria-selected={active}
                             onClick={() => setSmartArea(f.id)}
-                            className={`min-h-[36px] rounded-xl text-xs font-medium transition-all ${
+                            className={`min-h-[42px] rounded-xl text-xs font-medium transition-all ${
                               active
                                 ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs ring-1 ring-black/[0.06] dark:ring-white/[0.12] font-semibold'
                                 : 'text-zinc-500 dark:text-zinc-400'
@@ -1036,19 +1134,19 @@ export function MobileShell({ onOpenVoice, onOpenImportHub }: MobileShellProps) 
                         )
                       }
                       aria-label="Klangwelt wechseln"
-                      className={`min-h-[40px] rounded-xl border px-2.5 text-[11px] font-medium transition-colors ${
+                      className={`min-h-[44px] rounded-xl border px-3 text-xs font-medium transition-colors ${
                         focusSound !== 'off'
                           ? 'border-[var(--aether-accent)]/40 bg-[var(--aether-accent-soft)] text-[var(--aether-accent)]'
                           : 'border-[var(--aether-border)] text-zinc-500 dark:text-zinc-400'
                       }`}
                     >
-                      {focusSound === 'off' ? 'Stille' : focusSound === 'rain' ? 'Regen' : 'Fokus'}
+                      {focusSound === 'off' ? 'Stille' : focusSound === 'rain' ? 'Regen' : 'Rauschen'}
                     </button>
                     <button
                       type="button"
                       onClick={toggleFocusRunning}
                       aria-label={focusRunning ? 'Fokus pausieren' : 'Fokus starten'}
-                      className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl bg-[var(--aether-accent)] text-[var(--aether-accent-contrast)] active:scale-95 transition-transform"
+                      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl bg-[var(--aether-accent)] text-[var(--aether-accent-contrast)] active:scale-95 transition-transform"
                     >
                       {focusRunning ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 translate-x-[1px]" />}
                     </button>
@@ -1057,7 +1155,7 @@ export function MobileShell({ onOpenVoice, onOpenImportHub }: MobileShellProps) 
                         type="button"
                         onClick={resetFocusTimer}
                         aria-label="Timer zurücksetzen"
-                        className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-[var(--aether-border)] text-zinc-400"
+                        className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-[var(--aether-border)] text-zinc-400"
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
                       </button>
@@ -1113,13 +1211,16 @@ export function MobileShell({ onOpenVoice, onOpenImportHub }: MobileShellProps) 
                             role="checkbox"
                             aria-checked={false}
                             aria-label={`Aufgabe "${block.content}" abhaken`}
-                            onClick={() =>
+                            onClick={() => {
+                              if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+                                navigator.vibrate(8);
+                              }
                               updateNote(note.id, {
                                 blocks: note.blocks.map((b) =>
                                   b.id === block.id ? { ...b, checked: true } : b
                                 ),
-                              })
-                            }
+                              });
+                            }}
                             className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center"
                           >
                             <span className="flex h-6 w-6 items-center justify-center rounded-lg border border-zinc-300 dark:border-zinc-600 active:bg-[var(--aether-accent)] active:border-[var(--aether-accent)] active:text-white transition-colors">
@@ -1332,7 +1433,7 @@ export function MobileShell({ onOpenVoice, onOpenImportHub }: MobileShellProps) 
                         },
                       },
                       {
-                        label: 'Privat (KI-gesperrt)',
+                        label: 'Privat',
                         count: notes.filter((n) => !n.deleted && n.aiBlinded).length,
                         icon: <ShieldAlert className="h-4 w-4 text-rose-500" />,
                         onClick: () => {
@@ -1452,7 +1553,7 @@ export function MobileShell({ onOpenVoice, onOpenImportHub }: MobileShellProps) 
             scale: navVisible ? 1 : 0.96,
           }}
           transition={SPRING_FLUID}
-          className="pointer-events-none fixed inset-x-4 bottom-4 z-30 flex items-center justify-center gap-2.5"
+          className="pointer-events-none fixed inset-x-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-30 flex items-center justify-center gap-2.5"
         >
           <nav
             aria-label="Mobile Navigation"
@@ -1615,6 +1716,18 @@ export function MobileShell({ onOpenVoice, onOpenImportHub }: MobileShellProps) 
                 <button
                   type="button"
                   onClick={() => {
+                    const target = actionNote;
+                    setActionNoteId(null);
+                    void handleShareNote(target);
+                  }}
+                  className="flex w-full min-h-[52px] items-center gap-3 px-4 py-3 text-left font-medium text-zinc-800 dark:text-zinc-100 active:bg-zinc-100 dark:active:bg-white/[0.05]"
+                >
+                  <Share2 className="h-4 w-4 text-[var(--aether-accent)]" />
+                  Notiz teilen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     duplicateNote(actionNote.id);
                     setActionNoteId(null);
                   }}
@@ -1632,7 +1745,7 @@ export function MobileShell({ onOpenVoice, onOpenImportHub }: MobileShellProps) 
                   className="flex w-full min-h-[52px] items-center gap-3 px-4 py-3 text-left font-medium text-zinc-800 dark:text-zinc-100 active:bg-zinc-100 dark:active:bg-white/[0.05]"
                 >
                   <EyeOff className="h-4 w-4 text-rose-500" />
-                  {actionNote.aiBlinded ? 'KI-Sperre aufheben' : 'Als Privat (KI-gesperrt) markieren'}
+                  {actionNote.aiBlinded ? 'Privat-Schutz aufheben' : 'Als Privat schützen'}
                 </button>
                 <button
                   type="button"
@@ -1697,19 +1810,23 @@ export function MobileShell({ onOpenVoice, onOpenImportHub }: MobileShellProps) 
                   </button>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-0.5">
                   {QUICK_TINTS.map((t) => (
                     <button
                       key={t.value}
                       type="button"
                       aria-label={`Farbe ${t.label}`}
                       onClick={() => setQuickTint(t.value)}
-                      className={`h-4 w-4 rounded-full ${t.dot} transition-transform ${
-                        quickTint === t.value
-                          ? 'ring-2 ring-[var(--aether-accent)] ring-offset-2 ring-offset-[var(--aether-surface)] scale-110'
-                          : 'opacity-55'
-                      }`}
-                    />
+                      className="inline-flex h-9 w-9 items-center justify-center rounded-full"
+                    >
+                      <span
+                        className={`h-4 w-4 rounded-full ${t.dot} transition-transform ${
+                          quickTint === t.value
+                            ? 'ring-2 ring-[var(--aether-accent)] ring-offset-2 ring-offset-[var(--aether-surface)] scale-110'
+                            : 'opacity-55'
+                        }`}
+                      />
+                    </button>
                   ))}
                 </div>
               </div>
@@ -1979,35 +2096,6 @@ export function MobileShell({ onOpenVoice, onOpenImportHub }: MobileShellProps) 
                   </button>
 
                   <PWAInstallButton variant="row" />
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSheetOpen(false);
-                      setMcpModalOpen(true);
-                    }}
-                    className="flex w-full min-h-[54px] items-center justify-between px-4 py-3 text-left active:bg-zinc-100 dark:active:bg-white/[0.05]"
-                  >
-                    <span className="flex items-center gap-3">
-                      <Bot className="h-4 w-4 text-violet-500" />
-                      <span>
-                        <span className="block font-medium text-zinc-900 dark:text-zinc-100">
-                          KI-Assistenten (MCP)
-                        </span>
-                        <span className="block text-[11px] text-zinc-500">
-                          Zugriffsregeln &amp; Freigaben steuern
-                        </span>
-                      </span>
-                    </span>
-                    <span className="flex items-center gap-1.5 text-xs text-zinc-400">
-                      {pendingApprovalsCount > 0 && (
-                        <span className="rounded-md bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
-                          {pendingApprovalsCount}
-                        </span>
-                      )}
-                      <ChevronRight className="h-4 w-4" />
-                    </span>
-                  </button>
                 </div>
               </div>
             </motion.div>

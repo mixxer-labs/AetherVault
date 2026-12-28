@@ -1,7 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  Bot,
   CalendarDays,
   CheckSquare,
   ChevronDown,
@@ -36,6 +35,7 @@ import { useVault, VaultProvider } from './context/VaultContext';
 import { FocusTimerProvider } from './context/FocusTimerContext';
 import { NOTE_TEMPLATES } from './utils/noteStats';
 import { SPRING_BOUNCY, SPRING_FLUID, SPRING_SNAPPY } from './utils/motion';
+import { parsePlayStoreLaunchIntent } from './utils/playStoreLaunch';
 import { AetherLogo } from './components/AetherLogo';
 import { GlassSurface } from './components/GlassSurface';
 import { MobileShell } from './components/MobileShell';
@@ -119,15 +119,11 @@ function DesktopSidebar({ onOpenImportHub }: { onOpenImportHub: () => void }) {
     setCommandPaletteOpen,
     setSecurityModalOpen,
     setP2pModalOpen,
-    setMcpModalOpen,
-    mcpApprovals,
   } = useVault();
 
   const [addingFolder, setAddingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [filtersOpen, setFiltersOpen] = useState(false);
-
-  const pendingApprovals = mcpApprovals.filter((a) => a.status === 'pending').length;
 
   const counts = useMemo(() => {
     const active = notes.filter((n) => !n.deleted);
@@ -275,7 +271,7 @@ function DesktopSidebar({ onOpenImportHub }: { onOpenImportHub: () => void }) {
             },
             {
               id: 'ai-blinded' as SmartArea,
-              label: 'Privat (KI-gesperrt)',
+              label: 'Privat',
               icon: <ShieldAlert className="h-3.5 w-3.5 text-rose-500" />,
               count: counts.aiBlinded,
             },
@@ -531,20 +527,6 @@ function DesktopSidebar({ onOpenImportHub }: { onOpenImportHub: () => void }) {
             </button>
             <button
               type="button"
-              onClick={() => setMcpModalOpen(true)}
-              title="KI-Assistenten & Zugriffsregeln (MCP)"
-              aria-label="KI-Assistenten und MCP öffnen"
-              className="relative rounded-lg p-1.5 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
-            >
-              <Bot className="h-3.5 w-3.5" />
-              {pendingApprovals > 0 && (
-                <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold text-white tabular-nums">
-                  {pendingApprovals}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
               onClick={() => openSettings('general')}
               title="Einstellungen (⌘,)"
               aria-label="Einstellungen öffnen"
@@ -771,10 +753,61 @@ function DesktopShell({
 }
 
 function VaultWorkspaceShell() {
-  const { ready, security, toasts, dismissToast, pushToast } = useVault();
+  const {
+    ready,
+    security,
+    toasts,
+    dismissToast,
+    pushToast,
+    createNote,
+    openNoteInEditor,
+    setViewMode,
+  } = useVault();
   const isMobile = useIsMobileViewport();
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
   const [importHubOpen, setImportHubOpen] = useState(false);
+  const [mobileLaunchNoteId, setMobileLaunchNoteId] = useState<string | null>(null);
+  const [mobileLaunchTab, setMobileLaunchTab] = useState<'notes' | 'today' | null>(null);
+  const launchHandledRef = useRef(false);
+
+  // Handle Android TWA App Shortcuts (?action=new-note|voice|today) & Web Share Target (?share_*)
+  useEffect(() => {
+    if (!ready || launchHandledRef.current || typeof window === 'undefined') return;
+    const search = window.location.search;
+    if (!search) return;
+
+    const intent = parsePlayStoreLaunchIntent(search, `sh_${Date.now().toString(36)}`);
+    if (intent.kind === 'none') return;
+    launchHandledRef.current = true;
+
+    if (intent.kind === 'voice') {
+      setVoiceModalOpen(true);
+    } else if (intent.kind === 'today') {
+      setViewMode('daily');
+      setMobileLaunchTab('today');
+    } else if (intent.kind === 'new-note') {
+      const created = createNote({ title: 'Neue Notiz' });
+      openNoteInEditor(created.id);
+      setMobileLaunchNoteId(created.id);
+    } else if (intent.kind === 'share') {
+      const created = createNote({
+        title: intent.title,
+        icon: '🔗',
+        tags: ['geteilt'],
+        blocks: intent.blocks,
+      });
+      openNoteInEditor(created.id);
+      setMobileLaunchNoteId(created.id);
+      pushToast('Geteilter Inhalt gespeichert', `„${created.title}“ lokal abgelegt.`, 'success');
+    }
+
+    try {
+      const cleanUrl = `${window.location.pathname}${window.location.hash}`;
+      window.history.replaceState(window.history.state, '', cleanUrl);
+    } catch {
+      // ignore restricted history environments
+    }
+  }, [ready, createNote, openNoteInEditor, setViewMode, pushToast]);
 
   if (!ready) {
     return (
@@ -800,6 +833,12 @@ function VaultWorkspaceShell() {
         <MobileShell
           onOpenVoice={() => setVoiceModalOpen(true)}
           onOpenImportHub={() => setImportHubOpen(true)}
+          launchNoteId={mobileLaunchNoteId}
+          launchTab={mobileLaunchTab}
+          onConsumeLaunch={() => {
+            setMobileLaunchNoteId(null);
+            setMobileLaunchTab(null);
+          }}
         />
       ) : (
         <DesktopShell

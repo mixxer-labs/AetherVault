@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  Bot,
   CalendarDays,
   FileText,
   FolderSync,
@@ -59,7 +58,6 @@ export function CommandPalette({ onOpenVoice, onOpenImportHub }: CommandPaletteP
     openSettings,
     setSecurityModalOpen,
     setP2pModalOpen,
-    setMcpModalOpen,
   } = useVault();
   const { toggleRunning, running, setPanelOpen } = useFocusTimer();
 
@@ -139,7 +137,7 @@ export function CommandPalette({ onOpenVoice, onOpenImportHub }: CommandPaletteP
       },
       {
         id: 'act-db',
-        label: 'Ansicht: Bases / Datenbank (Alt + 4)',
+        label: 'Ansicht: Datenbank (Alt + 4)',
         subtitle: 'Kanban, Tabelle & Galerie',
         group: 'Aktionen',
         icon: <Table2 className="h-4 w-4" />,
@@ -148,7 +146,7 @@ export function CommandPalette({ onOpenVoice, onOpenImportHub }: CommandPaletteP
       {
         id: 'act-graph',
         label: 'Ansicht: Wissensgraph (Alt + 5)',
-        subtitle: 'Interaktive Wikilink- & Tag-Topologie',
+        subtitle: 'Interaktive Verbindungen & Tags',
         group: 'Aktionen',
         icon: <GitBranch className="h-4 w-4" />,
         run: () => setViewMode('graph'),
@@ -156,31 +154,23 @@ export function CommandPalette({ onOpenVoice, onOpenImportHub }: CommandPaletteP
       {
         id: 'act-canvas',
         label: 'Ansicht: Endlos-Canvas (Alt + 6)',
-        subtitle: 'Whiteboard mit Bezier-Verbindungen',
+        subtitle: 'Freies Whiteboard für Ideen & Skizzen',
         group: 'Aktionen',
         icon: <Waypoints className="h-4 w-4" />,
         run: () => setViewMode('canvas'),
       },
       {
-        id: 'act-mcp',
-        label: 'Zero-Trust MCP & KI-Agenten-Hub öffnen',
-        subtitle: 'Inspector, AI-Firewall & Freigabe-Queue',
-        group: 'Aktionen',
-        icon: <Bot className="h-4 w-4 text-violet-400" />,
-        run: () => setMcpModalOpen(true),
-      },
-      {
         id: 'act-p2p',
-        label: 'Serverloser P2P-Sync öffnen',
-        subtitle: 'WebRTC QR-Code, Tab-Mesh & .aether Merge',
+        label: 'Geräte verbinden (P2P-Sync)',
+        subtitle: 'Direkter Abgleich per QR-Code ohne Cloud',
         group: 'Aktionen',
         icon: <Wifi className="h-4 w-4 text-[var(--aether-accent)]" />,
         run: () => setP2pModalOpen(true),
       },
       {
         id: 'act-settings',
-        label: 'Einstellungen öffnen (⌘,)',
-        subtitle: 'Darstellung, Editor, Sicherheit, Sync, MCP & Daten',
+        label: 'Einstellungen & Datenschutz (⌘,)',
+        subtitle: 'Darstellung, Editor, Sicherheit, Sync & Daten',
         group: 'Aktionen',
         icon: <Settings className="h-4 w-4 text-zinc-500 dark:text-zinc-300" />,
         run: () => openSettings('general'),
@@ -250,7 +240,7 @@ export function CommandPalette({ onOpenVoice, onOpenImportHub }: CommandPaletteP
       .map((n) => ({
         id: n.id,
         label: n.title,
-        subtitle: `${n.objectType} · ${n.status}${n.aiBlinded ? ' · KI-gesperrt' : ''}`,
+        subtitle: `${n.objectType} · ${n.status}${n.aiBlinded ? ' · Privat' : ''}`,
         group: 'Notizen',
         icon: n.icon ? (
           <span className="text-sm leading-none">{n.icon}</span>
@@ -306,7 +296,6 @@ export function CommandPalette({ onOpenVoice, onOpenImportHub }: CommandPaletteP
     toggleTheme,
     lockVault,
     openSettings,
-    setMcpModalOpen,
     setP2pModalOpen,
     setSecurityModalOpen,
   ]);

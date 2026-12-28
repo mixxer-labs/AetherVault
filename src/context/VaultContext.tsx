@@ -372,6 +372,10 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     } else {
       root.classList.remove('dark');
     }
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', theme === 'dark' ? '#0D0F13' : '#F6F6F3');
+    }
     root.dataset.accent = preferences.accent;
     root.dataset.editorSize = preferences.editorFontSize;
     root.dataset.editorWidth = preferences.editorWidth;
@@ -1455,10 +1459,10 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       });
       setActiveNoteId(freshNotes[0]?.id ?? null);
       pushToast(
-        clearOnly ? 'Tresor geleert' : 'Demo-Tresor zurückgesetzt',
+        clearOnly ? 'Alle lokalen Daten gelöscht' : 'Beispiel-Notizen geladen',
         clearOnly
-          ? 'Alle Demo-Notizen wurden lokal entfernt.'
-          : 'Die 7 deutschen Beispiel-Notizen wurden wiederhergestellt.',
+          ? 'Dein Tresor ist jetzt komplett leer und bereit für dich.'
+          : 'Die 5 Beispiel-Notizen wurden wiederhergestellt.',
         'info'
       );
     },

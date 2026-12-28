@@ -35,8 +35,7 @@ const SETTINGS_TABS: { id: SettingsTab; label: string; icon: React.ReactNode }[]
   { id: 'editor', label: 'Editor', icon: <PenLine className="h-4 w-4" /> },
   { id: 'security', label: 'Sicherheit', icon: <ShieldCheck className="h-4 w-4" /> },
   { id: 'sync', label: 'Sync', icon: <Wifi className="h-4 w-4" /> },
-  { id: 'mcp', label: 'KI & MCP', icon: <Bot className="h-4 w-4" /> },
-  { id: 'data', label: 'Daten', icon: <Database className="h-4 w-4" /> },
+  { id: 'data', label: 'Daten & Datenschutz', icon: <Database className="h-4 w-4" /> },
 ];
 
 const ACCENT_OPTIONS: { id: AccentTheme; label: string; swatch: string }[] = [
@@ -176,6 +175,7 @@ export function SettingsModal() {
   // Data local state
   const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
   const [aetherPass, setAetherPass] = useState('');
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
 
   useEffect(() => {
     setDeviceNameDraft(syncState.deviceName);
@@ -318,7 +318,7 @@ export function SettingsModal() {
                         Einstellungen
                       </div>
                       <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                        Aether Vault CI
+                        Version 1.0 · Offline
                       </div>
                     </div>
                   </div>
@@ -339,7 +339,7 @@ export function SettingsModal() {
                           }`}
                         >
                           {tab.icon}
-                          <span>{tab.label}</span>
+                          <span className="truncate">{tab.label}</span>
                         </button>
                       );
                     })}
@@ -347,8 +347,8 @@ export function SettingsModal() {
                 </div>
 
                 <div className="rounded-xl border border-[var(--aether-border)] bg-[var(--aether-surface)]/70 px-3 py-2.5 text-[11px] text-zinc-500 dark:text-zinc-400 space-y-0.5">
-                  <div className="font-medium text-zinc-800 dark:text-zinc-200">100 % Offline</div>
-                  <div>0 Cloud-Calls · Zero-Trust</div>
+                  <div className="font-medium text-zinc-800 dark:text-zinc-200">100 % Privat</div>
+                  <div>Keine Server · Keine Werbung</div>
                 </div>
               </aside>
 
@@ -445,8 +445,8 @@ export function SettingsModal() {
                         </SettingRow>
 
                         <SettingRow
-                          title="CI-Akzentfarbe"
-                          description="Einheitliche Signalfarbe für Buttons, Auswahl und Marken-Emblem."
+                          title="Akzentfarbe"
+                          description="Deine bevorzugte Farbe für Buttons, Auswahl und Fortschritt."
                         >
                           <div className="flex items-center gap-2">
                             {ACCENT_OPTIONS.map((opt) => {
@@ -490,7 +490,7 @@ export function SettingsModal() {
                             <option value="documents">Notizen</option>
                             <option value="cards">Karten</option>
                             <option value="daily">Heute</option>
-                            <option value="database">Bases</option>
+                            <option value="database">Datenbank</option>
                             <option value="graph">Wissensgraph</option>
                             <option value="canvas">Canvas</option>
                           </select>
@@ -1152,29 +1152,77 @@ export function SettingsModal() {
                         </div>
                       </div>
 
-                      {/* Maintenance Actions */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)]/80 p-4 text-xs">
-                        <div className="text-zinc-500">
-                          Wartung (wirkt ausschließlich auf diesen lokalen Tresor)
+                      {/* Google Play Store Privacy & Data Safety Transparency */}
+                      <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.06] p-4 space-y-2 text-xs">
+                        <div className="flex items-center gap-2 font-semibold text-emerald-700 dark:text-emerald-300">
+                          <ShieldCheck className="h-4 w-4 shrink-0" />
+                          <span>Datenschutz-Garantie (Datensicherheit)</span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={trashCount === 0}
-                            onClick={() => emptyTrash()}
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--aether-border)] px-3 py-1.5 font-medium text-zinc-700 dark:text-zinc-200 disabled:opacity-40"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            Papierkorb leeren ({trashCount})
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => resetDemoVault(false)}
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-1.5 font-medium text-rose-600 dark:text-rose-300 hover:bg-rose-500/20"
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                            Demo zurücksetzen
-                          </button>
+                        <p className="leading-relaxed text-zinc-600 dark:text-zinc-300">
+                          Aether Vault erhebt, teilt oder verkauft keinerlei persönliche Daten. Alle
+                          Notizen, Aufgaben, Fokus-Zeiten und Backups verbleiben ausschließlich auf
+                          deinem Gerät – ohne Konto, ohne Analyse-Tracker und ohne Werbung.
+                        </p>
+                      </div>
+
+                      {/* Maintenance & Play Store Data Deletion Controls */}
+                      <div className="rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)]/80 p-4 space-y-3 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-zinc-500">
+                            Lokale Datenverwaltung (wirkt ausschließlich auf dieses Gerät)
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={trashCount === 0}
+                              onClick={() => emptyTrash()}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--aether-border)] px-3 py-1.5 font-medium text-zinc-700 dark:text-zinc-200 disabled:opacity-40"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Papierkorb leeren ({trashCount})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmClearAll(false);
+                                void resetDemoVault(false);
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--aether-border)] px-3 py-1.5 font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-white/10"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              Beispiel-Notizen laden
+                            </button>
+                            {!confirmClearAll ? (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmClearAll(true)}
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-1.5 font-medium text-rose-600 dark:text-rose-300 hover:bg-rose-500/20"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Alle lokalen Daten löschen
+                              </button>
+                            ) : (
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmClearAll(false);
+                                    void resetDemoVault(true);
+                                  }}
+                                  className="rounded-xl bg-rose-600 px-3 py-1.5 font-semibold text-white hover:bg-rose-500"
+                                >
+                                  Endgültig löschen
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmClearAll(false)}
+                                  className="rounded-xl border border-[var(--aether-border)] px-2.5 py-1.5 font-medium text-zinc-500"
+                                >
+                                  Abbrechen
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         </div>
                       </div>
                     </div>
