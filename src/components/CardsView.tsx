@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Bell,
@@ -13,7 +13,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import type { CardTint, NoteBlock, ObjectType, VaultNote } from '../types';
+import type { CardTint, ObjectType, VaultNote } from '../types';
 import { useVault } from '../context/VaultContext';
 import { computeNoteMetrics, NOTE_TEMPLATES } from '../utils/noteStats';
 import {
@@ -21,8 +21,21 @@ import {
   getTintVisualTokens,
   stripWikilinkBrackets,
 } from '../utils/consumerFormat';
+import {
+  buildNoteDraftFromCapture,
+  parseUniversalCapture,
+  type CaptureKind,
+} from '../utils/universalCapture';
+import {
+  computeVirtualGridRange,
+  resolveGridColumns,
+} from '../utils/virtualWindow';
 import { SPRING_FLUID, SPRING_SNAPPY } from '../utils/motion';
 import { GlassSurface } from './GlassSurface';
+
+const CARD_VIRTUAL_THRESHOLD = 24;
+const CARD_ROW_HEIGHT = 248;
+const CARD_ROW_GAP = 16;
 
 const QUICK_TINTS: { value: CardTint; dot: string; label: string }[] = [
   { value: 'neutral', dot: 'bg-zinc-400', label: 'Neutral' },
@@ -45,16 +58,25 @@ export function CardsView() {
     pushToast,
   } = useVault();
 
-  // Inline 0-Second Quick Capture State
+  // Inline 0-Second Universal Capture State (no AI, 1-tap override)
   const [expanded, setExpanded] = useState(false);
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [checklistMode, setChecklistMode] = useState(false);
+  const [kindOverride, setKindOverride] = useState<CaptureKind | null>(null);
   const [objectType, setObjectType] = useState<ObjectType>('Notiz');
   const [tint, setTint] = useState<CardTint>('neutral');
   const [reminderAt, setReminderAt] = useState('');
   const [aiBlinded, setAiBlinded] = useState(false);
   const [showOptions, setShowOptions] = useState(false);
+
+  const combinedInput = title.trim() || body.trim();
+  const parsedCapture = React.useMemo(
+    () => parseUniversalCapture(title.trim() ? title : body),
+    [title, body]
+  );
+  const effectiveKind: CaptureKind =
+    kindOverride ?? (checklistMode ? 'task' : parsedCapture.kind);
 
   const handleSaveQuickNote = (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -63,52 +85,121 @@ export function CardsView() {
       return;
     }
 
-    const lines = body
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean);
-
-    const blocks: NoteBlock[] = checklistMode
-      ? lines.length > 0
-        ? lines.map((line, i) => ({
-            id: `qc_${Date.now()}_${i}`,
-            type: 'todo',
-            checked: false,
-            content: line,
-          }))
-        : [{ id: `qc_${Date.now()}_0`, type: 'todo', checked: false, content: title.trim() }]
-      : lines.length > 0
-        ? lines.map((line, i) => ({
-            id: `qc_${Date.now()}_${i}`,
-            type: 'paragraph',
-            content: line,
-          }))
-        : [{ id: `qc_${Date.now()}_0`, type: 'paragraph', content: '' }];
+    const draft = buildNoteDraftFromCapture(parsedCapture, effectiveKind, body);
+    const mergedReminder = reminderAt || draft.reminderAt;
+    const mergedDue = reminderAt ? reminderAt.slice(0, 10) : draft.dueDate;
+    const mergedTags = Array.from(
+      new Set([...draft.tags, ...(aiBlinded ? ['privat'] : [])])
+    );
 
     createNote({
-      title: title.trim() || lines[0]?.slice(0, 48) || 'Schnellnotiz',
-      objectType,
-      tint,
-      reminderAt: reminderAt || undefined,
-      dueDate: reminderAt ? reminderAt.slice(0, 10) : undefined,
+      title: draft.title || title.trim() || 'Schnellnotiz',
+      objectType: showOptions ? objectType : draft.objectType,
+      tint: tint !== 'neutral' ? tint : draft.tint,
+      reminderAt: mergedReminder || undefined,
+      dueDate: mergedDue || undefined,
       aiBlinded,
-      tags: aiBlinded ? ['privat'] : [],
-      blocks,
+      tags: mergedTags,
+      blocks: draft.blocks,
     });
 
     setTitle('');
     setBody('');
     setChecklistMode(false);
+    setKindOverride(null);
     setTint('neutral');
     setReminderAt('');
     setAiBlinded(false);
     setShowOptions(false);
     setExpanded(false);
-    pushToast('Schnellnotiz gespeichert', 'Lokal im Tresor abgelegt.', 'success');
+    const kindName =
+      effectiveKind === 'task'
+        ? 'Aufgabe'
+        : effectiveKind === 'event'
+          ? 'Termin'
+          : 'Notiz';
+    pushToast(`${kindName} gespeichert`, 'Lokal im Tresor abgelegt.', 'success');
   };
 
-  const pinned = filteredNotes.filter((n) => n.pinned);
-  const regular = filteredNotes.filter((n) => !n.pinned);
+  const pinned = useMemo(() => filteredNotes.filter((n) => n.pinned), [filteredNotes]);
+  const regular = useMemo(() => filteredNotes.filter((n) => !n.pinned), [filteredNotes]);
+  const folderNameById = useMemo(
+    () => Object.fromEntries(folders.map((f) => [f.id, f.name])),
+    [folders]
+  );
+
+  // Virtualized 2D grid windowing for large regular note sets (e.g. 5,000 notes)
+  const regularGridRef = useRef<HTMLDivElement | null>(null);
+  const [gridCols, setGridCols] = useState(3);
+  const [gridScrollTop, setGridScrollTop] = useState(0);
+  const [gridViewportHeight, setGridViewportHeight] = useState(760);
+
+  const shouldVirtualizeRegular = regular.length > CARD_VIRTUAL_THRESHOLD;
+
+  useEffect(() => {
+    if (!shouldVirtualizeRegular) return;
+    const gridEl = regularGridRef.current;
+    if (!gridEl) return;
+
+    const scrollParent = gridEl.closest('main') as HTMLElement | null;
+
+    const syncMetrics = () => {
+      const width = gridEl.clientWidth || window.innerWidth;
+      setGridCols(resolveGridColumns(width));
+      const vh = scrollParent ? scrollParent.clientHeight : window.innerHeight;
+      setGridViewportHeight(Math.max(320, vh));
+
+      if (scrollParent) {
+        const parentRect = scrollParent.getBoundingClientRect();
+        const gridRect = gridEl.getBoundingClientRect();
+        const relScroll = Math.max(0, parentRect.top - gridRect.top);
+        setGridScrollTop(relScroll);
+      } else {
+        const gridRect = gridEl.getBoundingClientRect();
+        setGridScrollTop(Math.max(0, -gridRect.top));
+      }
+    };
+
+    syncMetrics();
+
+    const target: EventTarget = scrollParent ?? window;
+    target.addEventListener('scroll', syncMetrics, { passive: true });
+    window.addEventListener('resize', syncMetrics, { passive: true });
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(syncMetrics);
+      ro.observe(gridEl);
+    }
+
+    return () => {
+      target.removeEventListener('scroll', syncMetrics);
+      window.removeEventListener('resize', syncMetrics);
+      ro?.disconnect();
+    };
+  }, [shouldVirtualizeRegular, regular.length]);
+
+  const regularVirtualRange = useMemo(
+    () =>
+      computeVirtualGridRange({
+        itemCount: regular.length,
+        columns: gridCols,
+        rowHeight: CARD_ROW_HEIGHT,
+        rowGap: CARD_ROW_GAP,
+        viewportHeight: gridViewportHeight,
+        scrollTop: gridScrollTop,
+        overscanRows: 2,
+      }),
+    [regular.length, gridCols, gridViewportHeight, gridScrollTop]
+  );
+
+  const visibleRegular = useMemo(
+    () =>
+      shouldVirtualizeRegular
+        ? regular.slice(regularVirtualRange.startIndex, regularVirtualRange.endIndex)
+        : regular,
+    [shouldVirtualizeRegular, regular, regularVirtualRange.startIndex, regularVirtualRange.endIndex]
+  );
 
   const toggleTodoOnCard = (note: VaultNote, blockId: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -117,8 +208,8 @@ export function CardsView() {
     });
   };
 
-  const renderCard = (note: VaultNote) => {
-    const folderName = folders.find((f) => f.id === note.folderId)?.name ?? 'Alltag';
+  const renderCard = (note: VaultNote, virtualized = false) => {
+    const folderName = folderNameById[note.folderId] ?? 'Alltag';
     const todos = note.blocks.filter((b) => b.type === 'todo').slice(0, 4);
     const metrics = computeNoteMetrics(note.blocks);
     const tintTokens = getTintVisualTokens(note.tint);
@@ -129,36 +220,37 @@ export function CardsView() {
         .join(' ')
     ).slice(0, 165);
 
-    return (
-      <motion.article
-        layout
-        key={note.id}
-        initial={{ opacity: 0, y: 10, scale: 0.98 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        exit={{ opacity: 0, scale: 0.96 }}
-        transition={SPRING_FLUID}
-        whileHover={{ y: -2 }}
-        className="group"
+    const cardBody = (
+      <GlassSurface
+        tint={note.tint}
+        className={`flex h-full flex-col justify-between rounded-2xl p-4.5 transition-colors hover:border-zinc-300 dark:hover:border-white/[0.18] cursor-pointer ${
+          virtualized ? 'h-[248px] overflow-hidden' : ''
+        }`}
+        onClick={() => openNoteInEditor(note.id)}
       >
-        <GlassSurface
-          tint={note.tint}
-          className="flex h-full flex-col justify-between rounded-2xl p-4.5 transition-colors hover:border-zinc-300 dark:hover:border-white/[0.18] cursor-pointer"
-          onClick={() => openNoteInEditor(note.id)}
-        >
-          <div>
-            {/* Card Header with Tinted Icon Tile */}
-            <div className="flex items-start justify-between gap-2.5">
-              <div className="flex min-w-0 items-start gap-2.5">
-                <span
-                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-sm leading-none ${tintTokens.iconTile}`}
-                  aria-hidden="true"
-                >
-                  {note.icon ? note.icon : <FileText className="h-3.5 w-3.5" />}
-                </span>
-                <div className="min-w-0">
-                  <h3 className="text-[15px] font-semibold leading-snug text-zinc-900 dark:text-zinc-50 line-clamp-2">
+        <div>
+          {/* Card Header with Tinted Icon Tile */}
+          <div className="flex items-start justify-between gap-2.5">
+            <div className="flex min-w-0 items-start gap-2.5">
+              <span
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-sm leading-none ${tintTokens.iconTile}`}
+                aria-hidden="true"
+              >
+                {note.icon ? note.icon : <FileText className="h-3.5 w-3.5" />}
+              </span>
+              <div className="min-w-0">
+                <h3 className="text-[15px] font-semibold leading-snug text-zinc-900 dark:text-zinc-50 line-clamp-2">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openNoteInEditor(note.id);
+                    }}
+                    className="text-left hover:text-[var(--aether-accent)] transition-colors"
+                  >
                     {note.title}
-                  </h3>
+                  </button>
+                </h3>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
                     <span>{folderName}</span>
                     <span aria-hidden="true">·</span>
@@ -287,6 +379,33 @@ export function CardsView() {
             )}
           </div>
         </GlassSurface>
+    );
+
+    if (virtualized) {
+      return (
+        <article
+          key={note.id}
+          data-testid="card-grid-item"
+          className="group h-[248px]"
+        >
+          {cardBody}
+        </article>
+      );
+    }
+
+    return (
+      <motion.article
+        layout
+        key={note.id}
+        data-testid="card-grid-item"
+        initial={{ opacity: 0, y: 10, scale: 0.98 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        exit={{ opacity: 0, scale: 0.96 }}
+        transition={SPRING_FLUID}
+        whileHover={{ y: -2 }}
+        className="group"
+      >
+        {cardBody}
       </motion.article>
     );
   };
@@ -338,11 +457,69 @@ export function CardsView() {
                     value={body}
                     onChange={(e) => setBody(e.target.value)}
                     placeholder={
-                      checklistMode ? 'Ein Aufgabenpunkt pro Zeile…' : 'Schreibe einfach los…'
+                      effectiveKind === 'task'
+                        ? 'Ein Aufgabenpunkt pro Zeile…'
+                        : effectiveKind === 'event'
+                          ? 'Details, Ort oder Agenda zum Termin…'
+                          : 'Schreibe einfach los — z. B. „Morgen 14:30 Zahnarzt“ oder „Milch kaufen“…'
                     }
                     aria-label="Schnellnotiz Inhalt"
                     className="mt-2 w-full resize-none bg-transparent px-1.5 text-sm leading-relaxed text-zinc-700 dark:text-zinc-200 placeholder:text-zinc-400 focus:outline-none"
                   />
+
+                  {/* Local Zero-AI Universal Capture Recognition + 1-Tap Correction */}
+                  {combinedInput.length > 0 && (
+                    <div
+                      aria-label="Automatische Eingabe-Erkennung"
+                      className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--aether-border)] bg-zinc-50/75 dark:bg-white/[0.03] px-2.5 py-1.5 text-[11.5px]"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5 text-zinc-500 dark:text-zinc-400">
+                        <span>Erkannt als:</span>
+                        <div
+                          role="radiogroup"
+                          aria-label="Eingabetyp korrigieren"
+                          className="inline-flex items-center gap-0.5 rounded-lg bg-zinc-200/70 dark:bg-white/[0.07] p-0.5"
+                        >
+                          {(
+                            [
+                              { id: 'note', label: 'Notiz' },
+                              { id: 'task', label: 'Aufgabe' },
+                              { id: 'event', label: 'Termin' },
+                            ] as const
+                          ).map((opt) => {
+                            const active = effectiveKind === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                role="radio"
+                                aria-checked={active}
+                                onClick={() => {
+                                  setKindOverride(opt.id);
+                                  setChecklistMode(opt.id === 'task');
+                                }}
+                                className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                                  active
+                                    ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs'
+                                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {(parsedCapture.dueDate || parsedCapture.timeLabel) && (
+                        <div className="text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                          {[parsedCapture.dueDate, parsedCapture.timeLabel]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Progressive Disclosure: Extra options only when requested */}
                   <AnimatePresence initial={false}>
@@ -503,12 +680,18 @@ export function CardsView() {
                 Angepinnt · {pinned.length}
               </h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                <AnimatePresence mode="popLayout">{pinned.map(renderCard)}</AnimatePresence>
+                {pinned.length <= CARD_VIRTUAL_THRESHOLD ? (
+                  <AnimatePresence mode="popLayout">
+                    {pinned.map((note) => renderCard(note, false))}
+                  </AnimatePresence>
+                ) : (
+                  pinned.slice(0, 60).map((note) => renderCard(note, true))
+                )}
               </div>
             </section>
           )}
 
-          {/* Regular Section */}
+          {/* Regular Section (virtualized automatically above 24 cards for 5,000+ notes) */}
           {regular.length > 0 && (
             <section aria-label="Weitere Notizen" className="space-y-3">
               {pinned.length > 0 && (
@@ -516,9 +699,30 @@ export function CardsView() {
                   Weitere Notizen · {regular.length}
                 </h2>
               )}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                <AnimatePresence mode="popLayout">{regular.map(renderCard)}</AnimatePresence>
-              </div>
+              {shouldVirtualizeRegular ? (
+                <div
+                  ref={regularGridRef}
+                  data-testid="cards-virtual-grid"
+                  className="relative w-full"
+                  style={{ height: `${regularVirtualRange.totalHeight}px` }}
+                >
+                  <div
+                    className="absolute inset-x-0 top-0 grid gap-4"
+                    style={{
+                      transform: `translateY(${regularVirtualRange.offsetTop}px)`,
+                      gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))`,
+                    }}
+                  >
+                    {visibleRegular.map((note) => renderCard(note, true))}
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <AnimatePresence mode="popLayout">
+                    {regular.map((note) => renderCard(note, false))}
+                  </AnimatePresence>
+                </div>
+              )}
             </section>
           )}
         </>

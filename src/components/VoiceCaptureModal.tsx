@@ -11,12 +11,14 @@ import {
   X,
 } from 'lucide-react';
 import { useVault } from '../context/VaultContext';
+import { getSpeechLocale } from '../i18n';
 import { SPRING_FLUID, SPRING_SNAPPY } from '../utils/motion';
 import {
   deriveTitleFromTranscript,
   parseSpokenTextToBlocks,
   type VoiceStructureMode,
 } from '../utils/voiceBlocks';
+import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 import { GlassSurface } from './GlassSurface';
 
 interface VoiceCaptureModalProps {
@@ -29,12 +31,15 @@ interface SpeechRecognitionLike {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
+  processLocally?: boolean;
   start: () => void;
   stop: () => void;
   onresult: ((ev: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
   onerror: ((ev: { error: string }) => void) | null;
   onend: (() => void) | null;
 }
+
+const VOICE_CLOUD_CONSENT_KEY = 'aether:voice_browser_speech_consent_v1';
 
 function getSpeechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
   if (typeof window === 'undefined') return null;
@@ -45,9 +50,20 @@ function getSpeechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
+function supportsProcessLocally(Ctor: (new () => SpeechRecognitionLike) | null): boolean {
+  if (!Ctor) return false;
+  try {
+    return 'processLocally' in Ctor.prototype;
+  } catch {
+    return false;
+  }
+}
+
 export function VoiceCaptureModal({ open, onClose, targetNoteId = null }: VoiceCaptureModalProps) {
-  const { notes, folders, selectedFolderId, createNote, updateNote, openNoteInEditor, pushToast } =
+  const { notes, folders, selectedFolderId, createNote, updateNote, openNoteInEditor, pushToast, locale, t } =
     useVault();
+  const dialogRef = useModalFocusTrap(open, onClose);
+  const speechLang = getSpeechLocale(locale);
 
   const [transcript, setTranscript] = useState('');
   const [interimText, setInterimText] = useState('');
@@ -56,9 +72,19 @@ export function VoiceCaptureModal({ open, onClose, targetNoteId = null }: VoiceC
   const [folderId, setFolderId] = useState<string>('');
   const [listening, setListening] = useState(false);
   const [speechNotice, setSpeechNotice] = useState<string | null>(null);
+  const [cloudSpeechConsented, setCloudSpeechConsented] = useState<boolean>(() => {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem(VOICE_CLOUD_CONSENT_KEY) === 'granted';
+    } catch {
+      return false;
+    }
+  });
+  const [showConsentPrompt, setShowConsentPrompt] = useState(false);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const speechSupported = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
+  const speechCtor = useMemo(() => getSpeechRecognitionCtor(), []);
+  const speechSupported = Boolean(speechCtor);
+  const localSpeechSupported = useMemo(() => supportsProcessLocally(speechCtor), [speechCtor]);
 
   const targetNote = useMemo(
     () => (targetNoteId ? notes.find((n) => n.id === targetNoteId && !n.deleted) ?? null : null),
@@ -74,8 +100,17 @@ export function VoiceCaptureModal({ open, onClose, targetNoteId = null }: VoiceC
       }
       setListening(false);
       setInterimText('');
+      setShowConsentPrompt(false);
+      return;
     }
-  }, [open]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   const combinedText = `${transcript}${interimText ? ` ${interimText}` : ''}`.trim();
 
@@ -84,31 +119,23 @@ export function VoiceCaptureModal({ open, onClose, targetNoteId = null }: VoiceC
     [combinedText, mode]
   );
 
-  const toggleListening = () => {
-    setSpeechNotice(null);
-    if (listening) {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
-      }
-      setListening(false);
-      return;
-    }
-
+  const startRecognitionNow = () => {
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
       setSpeechNotice(
-        'Dieser Browser bietet keine direkte Spracherkennung. Tippe oder diktiere über die Systemtastatur direkt in das Textfeld – Aether strukturiert deine Gedanken sofort lokal.'
+        'Dieser Browser bietet keine direkte Spracherkennung. Tippe deine Gedanken direkt ein – oder nutze die Systemtastatur (Hinweis: Tastatur-Diktat kann je nach Gerät ebenfalls Cloud-Dienste nutzen).'
       );
       return;
     }
 
     try {
       const rec = new Ctor();
-      rec.lang = 'de-DE';
+      rec.lang = speechLang;
       rec.continuous = true;
       rec.interimResults = true;
+      if ('processLocally' in rec || localSpeechSupported) {
+        rec.processLocally = true;
+      }
       rec.onresult = (ev) => {
         let finalChunk = '';
         let interim = '';
@@ -127,6 +154,10 @@ export function VoiceCaptureModal({ open, onClose, targetNoteId = null }: VoiceC
         setListening(false);
         if (ev.error === 'not-allowed') {
           setSpeechNotice('Mikrofonzugriff wurde abgelehnt. Du kannst stattdessen direkt eintippen.');
+        } else if (ev.error === 'language-not-supported' || ev.error === 'service-not-allowed') {
+          setSpeechNotice(
+            'Lokale Spracherkennung steht in diesem Browser für Deutsch nicht bereit. Tippe deinen Text direkt ein.'
+          );
         } else {
           setSpeechNotice('Spracherkennung pausiert – du kannst direkt weiter bearbeiten oder tippen.');
         }
@@ -142,6 +173,45 @@ export function VoiceCaptureModal({ open, onClose, targetNoteId = null }: VoiceC
       setListening(false);
       setSpeechNotice('Mikrofon konnte nicht gestartet werden. Tippe deine Gedanken einfach direkt ein.');
     }
+  };
+
+  const toggleListening = () => {
+    setSpeechNotice(null);
+    if (listening) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setListening(false);
+      return;
+    }
+
+    if (!speechSupported) {
+      setSpeechNotice(
+        'Dieser Browser bietet keine direkte Spracherkennung. Tippe deine Notiz direkt ein – das Textfeld arbeitet vollständig offline.'
+      );
+      return;
+    }
+
+    // Require explicit one-time consent before invoking browser SpeechRecognition
+    if (!cloudSpeechConsented) {
+      setShowConsentPrompt(true);
+      return;
+    }
+
+    startRecognitionNow();
+  };
+
+  const grantConsentAndStart = () => {
+    setCloudSpeechConsented(true);
+    setShowConsentPrompt(false);
+    try {
+      localStorage.setItem(VOICE_CLOUD_CONSENT_KEY, 'granted');
+    } catch {
+      // ignore storage restrictions
+    }
+    startRecognitionNow();
   };
 
   const handleSave = (e: React.FormEvent) => {
@@ -201,11 +271,16 @@ export function VoiceCaptureModal({ open, onClose, targetNoteId = null }: VoiceC
           />
 
           <motion.div
+            ref={dialogRef}
             initial={{ opacity: 0, y: 24, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 20, scale: 0.98 }}
             transition={SPRING_FLUID}
-            className="relative z-10 w-full md:max-w-lg"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('voice.title')}
+            tabIndex={-1}
+            className="relative z-10 w-full md:max-w-lg focus:outline-none"
           >
             <GlassSurface
               strong
@@ -215,15 +290,15 @@ export function VoiceCaptureModal({ open, onClose, targetNoteId = null }: VoiceC
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h2 className="text-base font-bold text-zinc-900 dark:text-zinc-50">
-                    {targetNote ? `Diktieren in „${targetNote.title}“` : 'Sprachnotiz & Brain-Dump'}
+                    {targetNote ? `„${targetNote.title}“` : t('voice.title')}
                   </h2>
                   <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                    Sprich oder tippe frei – Listen &amp; Aufgaben werden lokal automatisch erkannt.
+                    Sprich oder tippe frei – die Strukturierung in Absätze &amp; Checklisten erfolgt lokal im Browser.
                   </p>
                 </div>
                 <button
                   type="button"
-                  aria-label="Sprachnotiz schließen"
+                  aria-label={t('common.close')}
                   onClick={onClose}
                   className="inline-flex h-9 w-9 items-center justify-center rounded-xl text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-white/10"
                 >
@@ -258,15 +333,19 @@ export function VoiceCaptureModal({ open, onClose, targetNoteId = null }: VoiceC
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                       {listening
-                        ? 'Hört zu (Deutsch)…'
+                        ? `Listening (${speechLang})…`
                         : speechSupported
                           ? 'Tippen zum Diktieren'
                           : 'Direkt-Eingabe bereit'}
                     </div>
-                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
                       {listening
                         ? 'Sprich z. B. „Erstens Milch, zweitens Steuer…“'
-                        : '100 % lokal verarbeitet – keine Cloud-Speicherung'}
+                        : localSpeechSupported
+                          ? 'Browser-Spracherkennung mit lokalem Modus (processLocally) angefordert; Notiz wird lokal gespeichert.'
+                          : speechSupported
+                            ? 'Hinweis: Browser-Spracherkennung kann Audio an Dienste des Browser-Anbieters senden. Notizen bleiben lokal.'
+                            : 'Textfeld arbeitet vollständig offline. Hinweis: Systemtastatur-Diktat kann Cloud-Dienste nutzen.'}
                     </div>
                   </div>
                 </div>
@@ -289,6 +368,38 @@ export function VoiceCaptureModal({ open, onClose, targetNoteId = null }: VoiceC
                   </div>
                 )}
               </div>
+
+              {showConsentPrompt && (
+                <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs space-y-2.5">
+                  <div className="font-semibold text-amber-800 dark:text-amber-200">
+                    {t('voice.consentTitle')}
+                  </div>
+                  <p className="text-amber-800/90 dark:text-amber-200/90 leading-relaxed">
+                    {localSpeechSupported
+                      ? 'Aether Vault fordert den lokalen Modus (processLocally) deines Browsers an. Je nach Browser-Version und installiertem Sprachpaket kann der Browser dennoch auf Dienste des Browser- oder Betriebssystem-Anbieters zurückgreifen. Die fertige Notiz speichert Aether Vault ausschließlich lokal.'
+                      : 'Dieser Browser bietet keine garantierte Offline-Spracherkennung (processLocally). Beim Diktieren kann der Browser dein Audio zur Transkription an Server des Browser- oder Betriebssystem-Anbieters senden. Die fertige Notiz speichert Aether Vault ausschließlich lokal.'}
+                  </p>
+                  <p className="text-[11px] text-amber-700/80 dark:text-amber-300/80">
+                    Für vollständig offline erfasste Inhalte tippe einfach direkt in das Textfeld unten. (Auch Tastatur-Diktat kann je nach Geräteeinstellung Cloud-Dienste verwenden.)
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={grantConsentAndStart}
+                      className="rounded-xl bg-amber-600 px-3 py-1.5 font-semibold text-white hover:bg-amber-700 transition-colors"
+                    >
+                      {t('voice.consentAgree')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowConsentPrompt(false)}
+                      className="rounded-xl border border-amber-500/30 px-3 py-1.5 font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-500/10"
+                    >
+                      Lieber offline tippen
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {speechNotice && (
                 <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">

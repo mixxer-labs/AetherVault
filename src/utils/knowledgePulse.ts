@@ -262,3 +262,65 @@ export function suggestSmartTags(
     .slice(0, limit)
     .map((s) => s.tag);
 }
+
+export interface OneYearAgoMatch {
+  note: VaultNote;
+  yearsAgo: number;
+  matchedDateIso: string;
+}
+
+/**
+ * Findet Notizen von „vor einem Jahr“ (oder früheren Jahren am selben Kalendertag ±7 Tage)
+ * für die „Heute“-Ansicht — rein lokal und deterministisch.
+ */
+export function findNotesFromOneYearAgo(
+  allNotes: VaultNote[],
+  referenceDate: Date = new Date()
+): OneYearAgoMatch[] {
+  const refYear = referenceDate.getFullYear();
+  const refMonth = referenceDate.getMonth();
+  const refDay = referenceDate.getDate();
+  const matches: { match: OneYearAgoMatch; dayDelta: number }[] = [];
+
+  for (const note of allNotes) {
+    if (note.deleted) continue;
+    const noteDate = note.dailyDate
+      ? new Date(`${note.dailyDate}T12:00:00`)
+      : new Date(note.createdAt);
+    if (Number.isNaN(noteDate.getTime())) continue;
+
+    const yearsAgo = refYear - noteDate.getFullYear();
+    if (yearsAgo < 1) continue;
+
+    const sameYearTarget = new Date(
+      noteDate.getFullYear(),
+      refMonth,
+      refDay,
+      12,
+      0,
+      0,
+      0
+    );
+    const dayDelta = Math.abs(
+      Math.round((noteDate.getTime() - sameYearTarget.getTime()) / 86_400_000)
+    );
+    if (dayDelta <= 7) {
+      const y = noteDate.getFullYear();
+      const m = String(noteDate.getMonth() + 1).padStart(2, '0');
+      const d = String(noteDate.getDate()).padStart(2, '0');
+      matches.push({
+        dayDelta,
+        match: {
+          note,
+          yearsAgo,
+          matchedDateIso: `${y}-${m}-${d}`,
+        },
+      });
+    }
+  }
+
+  return matches
+    .sort((a, b) => a.dayDelta - b.dayDelta || a.match.yearsAgo - b.match.yearsAgo)
+    .map((m) => m.match);
+}
+

@@ -42,15 +42,20 @@ test('mergeVaultSnapshots merges additions, newer versions, and preserves concur
   );
 });
 
-test('generateQrMatrix produces deterministic 29x29 matrix with finder corners', () => {
+test('generateQrMatrix produces deterministic ISO/IEC 18004 QR matrix with 3 finder patterns', () => {
   const m1 = generateQrMatrix('AETHER-P2P:test-payload');
   const m2 = generateQrMatrix('AETHER-P2P:test-payload');
-  assert.equal(m1.length, 29);
-  assert.equal(m1[0].length, 29);
+  const size = m1.length;
+  assert.equal(size >= 21 && (size - 17) % 4 === 0, true, 'QR size must match 17 + 4*version');
+  assert.equal(m1[0].length, size);
   assert.deepEqual(m1, m2);
-  // Top-left finder corner must be filled
+  // All three 7x7 finder corners (top-left, top-right, bottom-left) must have dark outer & center modules
   assert.equal(m1[0][0], true);
   assert.equal(m1[3][3], true);
+  assert.equal(m1[0][size - 1], true);
+  assert.equal(m1[3][size - 4], true);
+  assert.equal(m1[size - 1][0], true);
+  assert.equal(m1[size - 4][3], true);
 });
 
 test('encodePairingBundle and decodePairingBundle roundtrip cleanly', () => {
@@ -67,3 +72,4 @@ test('encodePairingBundle and decodePairingBundle roundtrip cleanly', () => {
   const decoded = decodePairingBundle(encoded);
   assert.deepEqual(decoded, bundle);
 });
+

@@ -3,7 +3,7 @@
 
 @layer base {
   :root {
-    --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+    --font-sans: "Plus Jakarta Sans Variable", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
 
     /* Crisp Warm Studio Paper Light Theme */
@@ -11,15 +11,15 @@
     --aether-sidebar: #EFEFEB;
     --aether-list-bg: #FAF9F7;
     --aether-surface: #FFFFFF;
-    --aether-surface-strong: rgba(255, 255, 255, 0.94);
+    --aether-surface-strong: rgba(255, 255, 255, 0.96);
     --aether-editor-bg: #FFFFFF;
-    --aether-border: rgba(20, 21, 26, 0.08);
-    --aether-hairline: rgba(20, 21, 26, 0.055);
+    --aether-border: rgba(20, 21, 26, 0.11);
+    --aether-hairline: rgba(20, 21, 26, 0.065);
     --aether-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 20px rgba(15, 23, 42, 0.035);
     --aether-text: #141519;
-    --aether-text-muted: #676A73;
+    --aether-text-muted: #525560;
     --aether-ink: #141519;
-    --aether-muted: #676A73;
+    --aether-muted: #525560;
     --aether-accent: #2563EB;
     --aether-accent-soft: rgba(37, 99, 235, 0.11);
     --aether-accent-contrast: #FFFFFF;
@@ -33,21 +33,21 @@
     --aether-sidebar: #111319;
     --aether-list-bg: #13161D;
     --aether-surface: #181B22;
-    --aether-surface-strong: rgba(24, 27, 34, 0.94);
+    --aether-surface-strong: rgba(24, 27, 34, 0.96);
     --aether-editor-bg: #12141A;
-    --aether-border: rgba(255, 255, 255, 0.08);
-    --aether-hairline: rgba(255, 255, 255, 0.055);
+    --aether-border: rgba(255, 255, 255, 0.10);
+    --aether-hairline: rgba(255, 255, 255, 0.065);
     --aether-shadow: 0 1px 2px rgba(0, 0, 0, 0.32), 0 10px 28px rgba(0, 0, 0, 0.24);
     --aether-text: #F4F5F7;
-    --aether-text-muted: #989CA8;
+    --aether-text-muted: #A1A6B4;
     --aether-ink: #F4F5F7;
-    --aether-muted: #989CA8;
+    --aether-muted: #A1A6B4;
     --aether-accent: #38BDF8;
     --aether-accent-soft: rgba(56, 189, 248, 0.14);
     --aether-accent-contrast: #09111A;
   }
 
-  /* Unified CI Accent Palettes */
+  /* Unified CI Accent Palettes (WCAG 2.2 AA >= 4.5:1 button & text contrast) */
   :root[data-accent="graphite"] {
     --aether-accent: #27272A;
     --aether-accent-soft: rgba(39, 39, 42, 0.10);
@@ -60,8 +60,8 @@
   }
 
   :root[data-accent="emerald"] {
-    --aether-accent: #059669;
-    --aether-accent-soft: rgba(5, 150, 105, 0.12);
+    --aether-accent: #047857;
+    --aether-accent-soft: rgba(4, 120, 87, 0.12);
     --aether-accent-contrast: #FFFFFF;
   }
   .dark[data-accent="emerald"] {
@@ -71,8 +71,8 @@
   }
 
   :root[data-accent="amber"] {
-    --aether-accent: #D97706;
-    --aether-accent-soft: rgba(217, 119, 6, 0.12);
+    --aether-accent: #B45309;
+    --aether-accent-soft: rgba(180, 83, 9, 0.12);
     --aether-accent-contrast: #FFFFFF;
   }
   .dark[data-accent="amber"] {
@@ -106,6 +106,23 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+
+  /* WCAG 2.2 AA Keyboard Focus Visibility (SC 2.4.7 / 2.4.11) */
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--aether-accent);
+    outline-offset: 2px;
   }
 
   html,
@@ -152,12 +169,34 @@
   box-shadow: 0 18px 46px rgba(0, 0, 0, 0.52);
 }
 
-/* Subtle Liquid Glass capsule for floating mobile pill navigation (zero neon glow) */
+/* WCAG 2.2 AA Skip-to-Content Link (visible on keyboard focus) */
+.skip-link {
+  position: fixed;
+  top: 0.75rem;
+  left: 0.75rem;
+  z-index: 100;
+  padding: 0.5rem 0.875rem;
+  border-radius: 0.75rem;
+  background: var(--aether-accent);
+  color: var(--aether-accent-contrast);
+  font-size: 0.75rem;
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  transform: translateY(-220%);
+  transition: transform 0.15s ease;
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  transform: translateY(0);
+}
+
+/* Subtle Liquid Glass capsule for floating mobile pill navigation (WCAG AA opacity) */
 .liquid-glass-pill {
-  background: rgba(255, 255, 255, 0.78);
+  background: rgba(255, 255, 255, 0.90);
   backdrop-filter: blur(26px) saturate(190%);
   -webkit-backdrop-filter: blur(26px) saturate(190%);
-  border: 1px solid rgba(255, 255, 255, 0.90);
+  border: 1px solid rgba(255, 255, 255, 0.92);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.95),
     inset 0 -1px 0 rgba(15, 23, 42, 0.04),
@@ -166,8 +205,8 @@
 }
 
 .dark .liquid-glass-pill {
-  background: rgba(22, 25, 33, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(22, 25, 33, 0.90);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.18),
     inset 0 -1px 0 rgba(0, 0, 0, 0.30),

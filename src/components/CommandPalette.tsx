@@ -23,8 +23,9 @@ import {
 } from 'lucide-react';
 import { useVault } from '../context/VaultContext';
 import { useFocusTimer } from '../context/FocusTimerContext';
-import { extractPlainTextFromBlocks } from '../services/markdownCodec';
 import { NOTE_TEMPLATES } from '../utils/noteStats';
+import { buildNoteDraftFromCapture, parseUniversalCapture } from '../utils/universalCapture';
+import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 import { SPRING_BOUNCY } from '../utils/motion';
 import { GlassSurface } from './GlassSurface';
 
@@ -58,8 +59,10 @@ export function CommandPalette({ onOpenVoice, onOpenImportHub }: CommandPaletteP
     openSettings,
     setSecurityModalOpen,
     setP2pModalOpen,
+    fuzzySearchNotes,
   } = useVault();
   const { toggleRunning, running, setPanelOpen } = useFocusTimer();
+  const dialogRef = useModalFocusTrap(commandPaletteOpen, () => setCommandPaletteOpen(false));
 
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -230,25 +233,43 @@ export function CommandPalette({ onOpenVoice, onOpenImportHub }: CommandPaletteP
 
     const q = query.trim().toLowerCase();
     const rawQuery = query.trim();
-    const noteItems: PaletteItem[] = notes
-      .filter((n) => !n.deleted)
-      .filter((n) => {
-        if (!q) return true;
-        const hay = `${n.title} ${n.tags.join(' ')} ${extractPlainTextFromBlocks(n.blocks)}`.toLowerCase();
-        return hay.includes(q);
-      })
-      .map((n) => ({
-        id: n.id,
-        label: n.title,
-        subtitle: `${n.objectType} · ${n.status}${n.aiBlinded ? ' · Privat' : ''}`,
-        group: 'Notizen',
-        icon: n.icon ? (
-          <span className="text-sm leading-none">{n.icon}</span>
-        ) : (
-          <FileText className="h-4 w-4 text-zinc-400" />
-        ),
-        run: () => openNoteInEditor(n.id),
-      }));
+    const noteById = new Map(notes.map((n) => [n.id, n]));
+    const noteItems: PaletteItem[] = q
+      ? fuzzySearchNotes(rawQuery, 8)
+          .map<PaletteItem | null>((hit) => {
+            const n = noteById.get(hit.noteId);
+            if (!n || n.deleted) return null;
+            return {
+              id: n.id,
+              label: n.title,
+              subtitle: hit.snippet
+                ? `${hit.matchedFuzzy ? 'Ähnlich · ' : ''}${hit.snippet}`
+                : `${n.objectType} · ${n.status}${n.aiBlinded ? ' · Privat' : ''}`,
+              group: 'Notizen',
+              icon: n.icon ? (
+                <span className="text-sm leading-none">{n.icon}</span>
+              ) : (
+                <FileText className="h-4 w-4 text-zinc-400" />
+              ),
+              run: () => openNoteInEditor(n.id),
+            };
+          })
+          .filter((item): item is PaletteItem => item !== null)
+      : notes
+          .filter((n) => !n.deleted)
+          .slice(0, 6)
+          .map((n) => ({
+            id: n.id,
+            label: n.title,
+            subtitle: `${n.objectType} · ${n.status}${n.aiBlinded ? ' · Privat' : ''}`,
+            group: 'Notizen' as const,
+            icon: n.icon ? (
+              <span className="text-sm leading-none">{n.icon}</span>
+            ) : (
+              <FileText className="h-4 w-4 text-zinc-400" />
+            ),
+            run: () => openNoteInEditor(n.id),
+          }));
 
     const filteredTemplates = q
       ? templateItems.filter(
@@ -266,28 +287,44 @@ export function CommandPalette({ onOpenVoice, onOpenImportHub }: CommandPaletteP
       rawQuery.length > 0 &&
       notes.some((n) => !n.deleted && n.title.toLowerCase() === q);
 
+    const parsedQuick = rawQuery.length >= 2 ? parseUniversalCapture(rawQuery) : null;
+    const quickKindLabel =
+      parsedQuick?.kind === 'task'
+        ? 'Aufgabe'
+        : parsedQuick?.kind === 'event'
+          ? 'Termin'
+          : 'Notiz';
+
     const quickCreateItem: PaletteItem[] =
-      rawQuery.length >= 2 && !exactMatchExists
+      rawQuery.length >= 2 && !exactMatchExists && parsedQuick
         ? [
             {
               id: 'quick-create-query',
-              label: `Neue Notiz „${rawQuery}“ erstellen`,
-              subtitle: 'Direkt anlegen und im Editor öffnen',
+              label: `Neue ${quickKindLabel} „${parsedQuick.title || rawQuery}“ anlegen`,
+              subtitle: [
+                'Lokal erkannt',
+                parsedQuick.dueDate,
+                parsedQuick.timeLabel,
+              ]
+                .filter(Boolean)
+                .join(' · '),
               group: 'Aktionen',
               icon: <Plus className="h-4 w-4 text-[var(--aether-accent)]" />,
               run: () => {
-                const created = createNote({ title: rawQuery });
+                const draft = buildNoteDraftFromCapture(parsedQuick, parsedQuick.kind);
+                const created = createNote(draft);
                 openNoteInEditor(created.id);
               },
             },
           ]
         : [];
 
-    return [...noteItems.slice(0, 6), ...quickCreateItem, ...filteredTemplates, ...filteredActions];
+    return [...noteItems.slice(0, 8), ...quickCreateItem, ...filteredTemplates, ...filteredActions];
   }, [
     notes,
     query,
     theme,
+    fuzzySearchNotes,
     createNote,
     createNoteFromTemplate,
     openNoteInEditor,
@@ -324,14 +361,17 @@ export function CommandPalette({ onOpenVoice, onOpenImportHub }: CommandPaletteP
           onClick={() => setCommandPaletteOpen(false)}
         >
           <motion.div
+            ref={dialogRef}
             initial={{ opacity: 0, scale: 0.96, y: -12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: -8 }}
             transition={SPRING_BOUNCY}
             onClick={(e) => e.stopPropagation()}
             role="dialog"
+            aria-modal="true"
             aria-label="Globale Command Palette"
-            className="w-full max-w-xl"
+            tabIndex={-1}
+            className="w-full max-w-xl focus:outline-none"
           >
             <GlassSurface strong className="rounded-2xl overflow-hidden shadow-2xl">
               <div className="flex items-center gap-2.5 border-b border-zinc-200/70 dark:border-white/10 px-4 py-3.5">

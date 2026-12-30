@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { Clock, Plus, RotateCcw, X } from 'lucide-react';
 import { useVault } from '../context/VaultContext';
 import { blocksToMarkdown } from '../services/markdownCodec';
+import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 import { SPRING_BOUNCY, SPRING_SNAPPY } from '../utils/motion';
 import { GlassSurface } from './GlassSurface';
 
@@ -43,6 +44,7 @@ export function VersionHistoryDrawer() {
   } = useVault();
 
   const note = notes.find((n) => n.id === versionDrawerNoteId) ?? null;
+  const dialogRef = useModalFocusTrap(Boolean(note), () => setVersionDrawerNoteId(null));
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
 
   const activeVersion = useMemo(() => {
@@ -65,14 +67,17 @@ export function VersionHistoryDrawer() {
           onClick={() => setVersionDrawerNoteId(null)}
         >
           <motion.div
+            ref={dialogRef}
             initial={{ x: '100%' }}
             animate={{ x: 0 }}
             exit={{ x: '100%' }}
             transition={SPRING_BOUNCY}
             onClick={(e) => e.stopPropagation()}
             role="dialog"
+            aria-modal="true"
             aria-label="Lokale Zeitmaschine"
-            className="h-full w-full max-w-2xl p-3"
+            tabIndex={-1}
+            className="h-full w-full max-w-2xl p-3 focus:outline-none"
           >
             <GlassSurface strong className="flex h-full flex-col rounded-2xl overflow-hidden">
               {/* Header */}

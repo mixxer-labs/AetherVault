@@ -1,14 +1,21 @@
+import type { WrappedKeyEnvelope } from '../types';
 import {
   MAX_PBKDF2_ITERATIONS,
   MIN_PBKDF2_ITERATIONS,
   validateEncryptedEnvelope,
+  validateWrappedKeyEnvelope,
 } from './vaultValidator';
+
+export type { WrappedKeyEnvelope };
 
 /**
  * Gehärtete lokale Web-Crypto-Implementierung für Aether Vault:
- * - PBKDF2 (SHA-256, 300.000 Iterationen, 16-Byte-Salt, harte Bounds gegen Downgrade/DoS)
+ * - Format v2: Zufälliger 256-Bit-AES-GCM Data Encryption Key (DEK), zweifach verpackt:
+ *   1) KEK aus Master-Passphrase (PBKDF2-SHA256)
+ *   2) KEK aus 12-Wörter-Recovery-Phrase (PBKDF2-SHA256, eigener Salt)
+ * - Format v1: Abwärtskompatibel lesbar für automatische Migration mit Backup
  * - AES-256-GCM mit frischem 96-Bit-IV je Schreibvorgang
- * - Verzerrungsfreie 12-Wörter-Recovery-Phrase (Rejection Sampling) + SHA-256-Hash-Prüfung
+ * - Verzerrungsfreie 12-Wörter-Recovery-Phrase (Rejection Sampling) + SHA-256-Prüfhash
  * - Konstantzeit-Vergleich für Tokens & Prüfsummen
  * - Signal-ähnliche Sicherheitsnummer + 6-Emoji-Prüfsumme aus SHA-256
  */
@@ -39,7 +46,10 @@ const FINGERPRINT_EMOJIS = [
   '🧊', '🔥', '🌾', '🪨', '🦚', '🐋', '🐚', '⭐',
 ];
 
-export const PBKDF2_ITERATIONS = 300_000;
+export const LEGACY_PBKDF2_ITERATIONS_V1 = 300_000;
+export const PBKDF2_ITERATIONS = 600_000;
+export const VAULT_VERIFIER_V1 = 'AETHER_VAULT_OK_V1';
+export const VAULT_VERIFIER_V2 = 'AETHER_VAULT_OK_V2';
 
 export interface EncryptedEnvelope {
   alg: 'AES-256-GCM';
@@ -49,6 +59,19 @@ export interface EncryptedEnvelope {
   ivHex: string;
   ciphertextBase64: string;
   version: number;
+}
+
+export interface WrappedVaultKeyBundle {
+  formatVersion: 2;
+  dataKey: CryptoKey;
+  saltHex: string;
+  kdfIterations: number;
+  wrappedByPassphrase: WrappedKeyEnvelope;
+  wrappedByRecovery: WrappedKeyEnvelope;
+  recoveryWords: string[];
+  recoverySaltHex: string;
+  recoveryHashHex: string;
+  verifier: EncryptedEnvelope;
 }
 
 export function bytesToHex(bytes: Uint8Array): string {
@@ -148,12 +171,17 @@ export function generateRecoveryPhrase(): string[] {
   return result;
 }
 
+export function normalizeRecoveryWords(input: string | string[]): string[] {
+  const list = Array.isArray(input) ? input : input.trim().split(/\s+/);
+  return list.map((w) => w.trim().toLowerCase()).filter(Boolean);
+}
+
 /**
  * Berechnet einen gesalzenen SHA-256-Hash der 12 Recovery-Wörter,
  * sodass die Wörter selbst NIEMALS im Klartext lokal gespeichert werden.
  */
 export async function hashRecoveryPhrase(words: string[], saltHex: string): Promise<string> {
-  const normalized = words.map((w) => w.trim().toLowerCase()).join(' ');
+  const normalized = normalizeRecoveryWords(words).join(' ');
   const payload = new TextEncoder().encode(`aether-recovery-v1::${saltHex}::${normalized}`);
   const digest = await globalThis.crypto.subtle.digest('SHA-256', payload);
   return bytesToHex(new Uint8Array(digest));
@@ -194,11 +222,209 @@ export async function deriveAesKey(
   );
 }
 
+async function deriveWrappingKek(
+  secret: string,
+  saltHex: string,
+  iterations = PBKDF2_ITERATIONS
+): Promise<CryptoKey> {
+  if (
+    !Number.isInteger(iterations) ||
+    iterations < MIN_PBKDF2_ITERATIONS ||
+    iterations > MAX_PBKDF2_ITERATIONS
+  ) {
+    throw new Error('PBKDF2-Iterationen liegen außerhalb des zulässigen Sicherheitsbereichs.');
+  }
+  const enc = new TextEncoder();
+  const baseKey = await globalThis.crypto.subtle.importKey(
+    'raw',
+    enc.encode(secret),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveKey']
+  );
+  return globalThis.crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: hexToBytes(saltHex),
+      iterations,
+      hash: 'SHA-256',
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['wrapKey', 'unwrapKey']
+  );
+}
+
+async function wrapDataKeyWithSecret(
+  dataKey: CryptoKey,
+  secret: string,
+  saltHex: string,
+  iterations: number
+): Promise<WrappedKeyEnvelope> {
+  const kek = await deriveWrappingKek(secret, saltHex, iterations);
+  const iv = randomBytes(12);
+  const wrappedBuffer = await globalThis.crypto.subtle.wrapKey('raw', dataKey, kek, {
+    name: 'AES-GCM',
+    iv,
+  });
+  return {
+    alg: 'AES-256-GCM',
+    kdf: 'PBKDF2-SHA256',
+    iterations,
+    saltHex,
+    ivHex: bytesToHex(iv),
+    wrappedKeyBase64: bytesToBase64(new Uint8Array(wrappedBuffer)),
+    version: 2,
+  };
+}
+
+async function unwrapDataKeyWithSecret(
+  wrapped: WrappedKeyEnvelope,
+  secret: string,
+  extractable: boolean
+): Promise<CryptoKey> {
+  const checked = validateWrappedKeyEnvelope(wrapped);
+  if (!checked.ok) {
+    throw new Error(checked.error);
+  }
+  const kek = await deriveWrappingKek(secret, checked.envelope.saltHex, checked.envelope.iterations);
+  const iv = hexToBytes(checked.envelope.ivHex);
+  const wrappedBytes = base64ToBytes(checked.envelope.wrappedKeyBase64);
+  return globalThis.crypto.subtle.unwrapKey(
+    'raw',
+    wrappedBytes,
+    kek,
+    { name: 'AES-GCM', iv },
+    { name: 'AES-GCM', length: 256 },
+    extractable,
+    ['encrypt', 'decrypt']
+  );
+}
+
+/**
+ * Erzeugt ein Format-v2-Schlüsselpaket:
+ * - Zufälliger 256-Bit-AES-GCM Data Encryption Key (DEK)
+ * - Verpackt mit Master-Passphrase UND unabhängig verpackt mit 12-Wörter-Recovery-Phrase
+ * - Live-DEK wird als nicht-exportierbarer CryptoKey zurückgegeben.
+ */
+export async function createWrappedVaultKeyBundle(
+  passphrase: string,
+  iterations = PBKDF2_ITERATIONS
+): Promise<WrappedVaultKeyBundle> {
+  const rawExtractableDek = await globalThis.crypto.subtle.generateKey(
+    { name: 'AES-GCM', length: 256 },
+    true,
+    ['encrypt', 'decrypt']
+  );
+
+  const passphraseSaltHex = generateSaltHex();
+  const recoverySaltHex = generateSaltHex();
+  const recoveryWords = generateRecoveryPhrase();
+  const normalizedRecoverySecret = `aether-recovery-key-v2::${normalizeRecoveryWords(recoveryWords).join(' ')}`;
+
+  const wrappedByPassphrase = await wrapDataKeyWithSecret(
+    rawExtractableDek,
+    passphrase,
+    passphraseSaltHex,
+    iterations
+  );
+  const wrappedByRecovery = await wrapDataKeyWithSecret(
+    rawExtractableDek,
+    normalizedRecoverySecret,
+    recoverySaltHex,
+    iterations
+  );
+  const recoveryHashHex = await hashRecoveryPhrase(recoveryWords, recoverySaltHex);
+
+  // Re-unwrap as non-extractable for live runtime session
+  const runtimeDataKey = await unwrapDataKeyWithSecret(wrappedByPassphrase, passphrase, false);
+  const verifier = await encryptPayloadWithKey(
+    VAULT_VERIFIER_V2,
+    runtimeDataKey,
+    passphraseSaltHex,
+    iterations,
+    2
+  );
+
+  return {
+    formatVersion: 2,
+    dataKey: runtimeDataKey,
+    saltHex: passphraseSaltHex,
+    kdfIterations: iterations,
+    wrappedByPassphrase,
+    wrappedByRecovery,
+    recoveryWords,
+    recoverySaltHex,
+    recoveryHashHex,
+    verifier,
+  };
+}
+
+export async function unwrapVaultDataKeyWithPassphrase(
+  wrapped: WrappedKeyEnvelope,
+  passphrase: string,
+  extractable = false
+): Promise<CryptoKey> {
+  return unwrapDataKeyWithSecret(wrapped, passphrase, extractable);
+}
+
+export async function unwrapVaultDataKeyWithRecovery(
+  wrapped: WrappedKeyEnvelope,
+  recoveryWordsInput: string | string[],
+  extractable = true
+): Promise<CryptoKey> {
+  const words = normalizeRecoveryWords(recoveryWordsInput);
+  if (words.length !== 12) {
+    throw new Error('Bitte genau 12 Recovery-Wörter eingeben.');
+  }
+  const normalizedRecoverySecret = `aether-recovery-key-v2::${words.join(' ')}`;
+  return unwrapDataKeyWithSecret(wrapped, normalizedRecoverySecret, extractable);
+}
+
+/**
+ * Verpackt einen per Recovery entpackten DEK mit einer neuen Master-Passphrase,
+ * ohne den gesamten Tresor neu verschlüsseln zu müssen.
+ */
+export async function rewrapVaultDataKeyWithPassphrase(
+  extractableDataKey: CryptoKey,
+  newPassphrase: string,
+  iterations = PBKDF2_ITERATIONS
+): Promise<{
+  wrappedByPassphrase: WrappedKeyEnvelope;
+  runtimeDataKey: CryptoKey;
+  saltHex: string;
+  verifier: EncryptedEnvelope;
+}> {
+  const newSaltHex = generateSaltHex();
+  const wrappedByPassphrase = await wrapDataKeyWithSecret(
+    extractableDataKey,
+    newPassphrase,
+    newSaltHex,
+    iterations
+  );
+  const runtimeDataKey = await unwrapDataKeyWithSecret(wrappedByPassphrase, newPassphrase, false);
+  const verifier = await encryptPayloadWithKey(
+    VAULT_VERIFIER_V2,
+    runtimeDataKey,
+    newSaltHex,
+    iterations,
+    2
+  );
+  return {
+    wrappedByPassphrase,
+    runtimeDataKey,
+    saltHex: newSaltHex,
+    verifier,
+  };
+}
+
 export async function encryptPayloadWithKey(
   plaintext: string,
   key: CryptoKey,
   saltHex: string,
-  iterations = PBKDF2_ITERATIONS
+  iterations = PBKDF2_ITERATIONS,
+  version = 1
 ): Promise<EncryptedEnvelope> {
   const iv = randomBytes(12); // 96-bit IV
   const data = new TextEncoder().encode(plaintext);
@@ -214,7 +440,7 @@ export async function encryptPayloadWithKey(
     saltHex,
     ivHex: bytesToHex(iv),
     ciphertextBase64: bytesToBase64(new Uint8Array(cipherBuffer)),
-    version: 1,
+    version,
   };
 }
 

@@ -20,11 +20,14 @@ import { getTodayIso } from '../data/seedVault';
 import { platformAdapter } from '../services/platformAdapter';
 import {
   computeDailyProgress,
-  getTimeOfDayGreetingDe,
   getTintVisualTokens,
   stripWikilinkBrackets,
 } from '../utils/consumerFormat';
-import { computeSerendipitySpotlight } from '../utils/knowledgePulse';
+import { getIntlLocale, getTimeOfDayGreetingLocalized } from '../i18n';
+import {
+  computeSerendipitySpotlight,
+  findNotesFromOneYearAgo,
+} from '../utils/knowledgePulse';
 import { SPRING_SNAPPY } from '../utils/motion';
 import { BlockEditor } from './BlockEditor';
 import { GlassSurface } from './GlassSurface';
@@ -33,6 +36,7 @@ import { ProgressRing } from './ProgressRing';
 export function DailyView() {
   const {
     notes,
+    locale,
     getOrCreateDailyNote,
     rolloverOpenTasksToDaily,
     createNote,
@@ -53,9 +57,14 @@ export function DailyView() {
   const [remTime, setRemTime] = useState(`${todayIso}T18:00`);
   const [quickTask, setQuickTask] = useState('');
 
-  const greeting = getTimeOfDayGreetingDe(new Date().getHours());
+  const greeting = getTimeOfDayGreetingLocalized(locale, new Date().getHours());
+  const intlLocale = getIntlLocale(locale);
   const dailyProgress = useMemo(() => computeDailyProgress(notes), [notes]);
   const spotlight = useMemo(() => computeSerendipitySpotlight(notes), [notes]);
+  const oneYearAgoNotes = useMemo(
+    () => findNotesFromOneYearAgo(notes, new Date(`${selectedDate}T12:00:00`)),
+    [notes, selectedDate]
+  );
   const { todayFocusMinutes, running: focusRunning, toggleRunning: toggleFocus, setPanelOpen: setFocusPanelOpen } =
     useFocusTimer();
 
@@ -191,7 +200,7 @@ export function DailyView() {
     }
   };
 
-  const formattedSelectedDate = new Date(`${selectedDate}T12:00:00`).toLocaleDateString('de-DE', {
+  const formattedSelectedDate = new Date(`${selectedDate}T12:00:00`).toLocaleDateString(intlLocale, {
     weekday: 'long',
     day: 'numeric',
     month: 'long',
@@ -513,6 +522,67 @@ export function DailyView() {
                 })
               )}
             </div>
+            <p className="border-t border-[var(--aether-hairline)] pt-2 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+              {locale === 'en'
+                ? 'Honest note: Browser/PWA reminders are not guaranteed when the app is completely closed.'
+                : 'Ehrlicher Hinweis: Erinnerungen einer PWA sind bei geschlossener App nicht garantiert.'}
+            </p>
+          </GlassSurface>
+
+          {/* On This Day — Notes from 1+ Year Ago */}
+          <GlassSurface className="rounded-2xl p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+              <span className="inline-flex items-center gap-2">
+                <CalendarDays className="h-3.5 w-3.5 text-[var(--aether-accent)]" />
+                <span>{locale === 'en' ? 'One year ago' : 'Vor einem Jahr'}</span>
+              </span>
+              {oneYearAgoNotes.length > 0 && (
+                <span className="tabular-nums text-[11px] text-zinc-400">
+                  {oneYearAgoNotes.length}
+                </span>
+              )}
+            </div>
+            {oneYearAgoNotes.length === 0 ? (
+              <p className="text-[11px] leading-relaxed text-zinc-400">
+                {locale === 'en'
+                  ? 'No notes from this time last year yet. Older entries appear here automatically.'
+                  : 'Noch keine Notiz von vor einem Jahr an diesem Datum. Ältere Einträge erscheinen hier automatisch.'}
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {oneYearAgoNotes.slice(0, 3).map((item) => (
+                  <button
+                    key={item.note.id}
+                    type="button"
+                    onClick={() => openNoteInEditor(item.note.id)}
+                    className="group flex w-full items-start gap-3 rounded-xl border border-[var(--aether-border)] bg-[var(--aether-bg)]/50 p-3 text-left hover:border-[var(--aether-accent)]/40 transition-colors"
+                  >
+                    <span
+                      className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-sm leading-none ${
+                        getTintVisualTokens(item.note.tint).iconTile
+                      }`}
+                      aria-hidden="true"
+                    >
+                      {item.note.icon ? item.note.icon : <FileText className="h-3.5 w-3.5" />}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100 group-hover:text-[var(--aether-accent)] transition-colors">
+                        {item.note.title}
+                      </span>
+                      <span className="mt-0.5 block text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                        {item.yearsAgo === 1
+                          ? locale === 'en'
+                            ? `1 year ago · ${item.matchedDateIso}`
+                            : `Vor 1 Jahr · ${item.matchedDateIso}`
+                          : locale === 'en'
+                            ? `${item.yearsAgo} years ago · ${item.matchedDateIso}`
+                            : `Vor ${item.yearsAgo} Jahren · ${item.matchedDateIso}`}
+                      </span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </GlassSurface>
 
           {/* Local Serendipity Knowledge Pulse ("Aus deinem Archiv") */}

@@ -19,13 +19,14 @@ import {
   X,
 } from 'lucide-react';
 import { useVault } from '../context/VaultContext';
+import { MIN_EXPORT_PASSPHRASE_LENGTH } from '../utils/passphraseStrength';
 import {
   generateQrMatrix,
   ServerlessWebRtcSession,
   type WebRtcPairingBundle,
 } from '../services/p2pSync';
-import { computeCombinedSafetyNumber } from '../services/cryptoVault';
 import type { MergeSummary, VaultSnapshot } from '../types';
+import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 import { SPRING_BOUNCY, SPRING_SNAPPY } from '../utils/motion';
 import { GlassSurface } from './GlassSurface';
 
@@ -34,16 +35,17 @@ function SvgQrCode({ value }: { value: string }) {
   const size = matrix.length;
   return (
     <svg
-      viewBox={`0 0 ${size + 4} ${size + 4}`}
-      className="h-40 w-40 rounded-2xl bg-white p-2 shadow-sm border border-zinc-200/80"
+      viewBox={`0 0 ${size + 8} ${size + 8}`}
+      shapeRendering="crispEdges"
+      className="h-44 w-44 rounded-2xl bg-white p-2 shadow-sm border border-zinc-200/80"
       role="img"
-      aria-label="Geräte-Verbindungs-QR-Code"
+      aria-label="Standardkonformer ISO/IEC-18004 QR-Code für E2E-Kopplung"
     >
-      <rect width={size + 4} height={size + 4} fill="#FFFFFF" />
+      <rect width={size + 8} height={size + 8} fill="#FFFFFF" />
       {matrix.map((row, r) =>
         row.map((cell, c) =>
           cell ? (
-            <rect key={`${r}-${c}`} x={c + 2} y={r + 2} width={1} height={1} fill="#18181B" />
+            <rect key={`${r}-${c}`} x={c + 4} y={r + 4} width={1} height={1} fill="#18181B" />
           ) : null
         )
       )}
@@ -68,6 +70,7 @@ export function P2PSyncModal() {
     pushToast,
   } = useVault();
 
+  const dialogRef = useModalFocusTrap(p2pModalOpen, () => setP2pModalOpen(false));
   const [tab, setTab] = useState<'pair' | 'live' | 'file'>('pair');
   const [pairRole, setPairRole] = useState<'show' | 'enter'>('show');
   const [showSafetyDetails, setShowSafetyDetails] = useState(false);
@@ -84,6 +87,7 @@ export function P2PSyncModal() {
     safetyNumber: string;
     emojiFingerprint: string[];
   } | null>(null);
+  const [safetyVerified, setSafetyVerified] = useState(false);
   const [copiedId, setCopiedId] = useState<'offer' | 'answer' | null>(null);
 
   // Encrypted file sync state
@@ -95,15 +99,26 @@ export function P2PSyncModal() {
       rtcRef.current = new ServerlessWebRtcSession(
         () => {
           setWebRtcStatus('connected');
-          const snap = exportCurrentSnapshot();
-          rtcRef.current?.send(JSON.stringify(snap));
-          appendSyncLog({
-            channel: 'WebRTC',
-            direction: 'out',
-            peerName: pairedPeer?.deviceName ?? 'Verbundenes Gerät',
-            summary: 'Direkte Verbindung hergestellt & Notizen sicher übertragen.',
-          });
-          pushToast('Geräte verbunden', 'Deine Notizen werden jetzt direkt abgeglichen.', 'success');
+          if (rtcRef.current?.isAuthenticated()) {
+            const snap = exportCurrentSnapshot();
+            void rtcRef.current.sendEncrypted(JSON.stringify(snap)).then((sent) => {
+              if (sent) {
+                appendSyncLog({
+                  channel: 'WebRTC',
+                  direction: 'out',
+                  peerName: pairedPeer?.deviceName ?? 'Verbundenes Gerät',
+                  summary: 'Authentifizierte E2E-Verbindung hergestellt & Notizen verschlüsselt übertragen.',
+                });
+                pushToast('Geräte E2E-verbunden', 'Notizen werden AES-256-GCM-verschlüsselt abgeglichen.', 'success');
+              }
+            });
+          } else {
+            pushToast(
+              'Sicherheitsnummer prüfen',
+              'Bestätige den gemeinsamen Sicherheits-Code auf beiden Geräten, um den E2E-Abgleich freizugeben.',
+              'info'
+            );
+          }
         },
         (raw) => {
           try {
@@ -114,7 +129,7 @@ export function P2PSyncModal() {
               pairedPeer?.deviceName ?? 'Verbundenes Gerät'
             );
             pushToast(
-              'Abgleich abgeschlossen',
+              'E2E-Abgleich abgeschlossen',
               `+${summary.added} neu · ${summary.updated} aktualisiert · ${summary.conflictsPreserved} Konflikte geschützt.`,
               'success'
             );
@@ -124,15 +139,38 @@ export function P2PSyncModal() {
         },
         () => {
           setWebRtcStatus('idle');
+          setSafetyVerified(false);
         }
       );
     }
     return rtcRef.current;
   };
 
+  const handleConfirmSafetyNumber = async () => {
+    const rtc = rtcRef.current;
+    if (!rtc) return;
+    rtc.markSafetyNumberVerified();
+    setSafetyVerified(true);
+    const snap = exportCurrentSnapshot();
+    const sent = await rtc.sendEncrypted(JSON.stringify(snap));
+    if (sent) {
+      appendSyncLog({
+        channel: 'WebRTC',
+        direction: 'out',
+        peerName: pairedPeer?.deviceName ?? 'Verbundenes Gerät',
+        summary: 'Sicherheitsnummer bestätigt & Tresor E2E-verschlüsselt übertragen.',
+      });
+      pushToast('E2E-Abgleich gestartet', 'Notizen werden verschlüsselt synchronisiert.', 'success');
+    } else {
+      pushToast('Sicherheitsnummer bestätigt', 'Abgleich startet automatisch, sobald der Kanal steht.', 'success');
+    }
+  };
+
   const handleCreatePairingCode = async () => {
     try {
       setWebRtcStatus('creating-offer');
+      setSafetyVerified(false);
+      setSharedSafety(null);
       const rtc = ensureRtcSession();
       const code = await rtc.createOffer(
         syncState.deviceId,
@@ -141,12 +179,12 @@ export function P2PSyncModal() {
       );
       setOfferCode(code);
       setWebRtcStatus('awaiting-answer');
-      pushToast('Verbindungscode bereit', 'Teile ihn jetzt mit deinem zweiten Gerät.', 'success');
+      pushToast('E2E-Kopplungscode bereit', 'QR-Code scannen oder Code ans zweite Gerät senden.', 'success');
     } catch {
       setWebRtcStatus('idle');
       pushToast(
         'Hinweis',
-        'Direktverbindung konnte in diesem Browser nicht gestartet werden. Nutze alternativ „Sicherungsdatei“.',
+        'Direktverbindung konnte in diesem Browser nicht gestartet werden. Nutze alternativ „Datei teilen“.',
         'warning'
       );
     }
@@ -155,8 +193,9 @@ export function P2PSyncModal() {
   const handleAcceptPairingCode = async () => {
     if (!incomingOffer.trim()) return;
     try {
+      setSafetyVerified(false);
       const rtc = ensureRtcSession();
-      const { answerCode: ans, remotePeer } = await rtc.acceptOfferAndCreateAnswer(
+      const { answerCode: ans, remotePeer, verifiedSafety } = await rtc.acceptOfferAndCreateAnswer(
         incomingOffer.trim(),
         syncState.deviceId,
         syncState.deviceName,
@@ -164,13 +203,9 @@ export function P2PSyncModal() {
       );
       setAnswerCode(ans);
       setPairedPeer(remotePeer);
-      const combined = await computeCombinedSafetyNumber(
-        syncState.safetyNumber,
-        remotePeer.safetyNumber
-      );
-      setSharedSafety(combined);
+      setSharedSafety(verifiedSafety);
       setWebRtcStatus('awaiting-offer');
-      pushToast('Bestätigungs-Code erstellt', 'Sende ihn jetzt zurück ans erste Gerät.', 'success');
+      pushToast('Bestätigungs-Code erstellt', 'Sende ihn zurück & vergleiche die Sicherheits-Symbole.', 'success');
     } catch (err) {
       pushToast('Code nicht erkannt', (err as Error).message, 'warning');
     }
@@ -179,21 +214,25 @@ export function P2PSyncModal() {
   const handleFinishConnection = async () => {
     if (!incomingAnswer.trim()) return;
     try {
+      setSafetyVerified(false);
       const rtc = ensureRtcSession();
-      const remotePeer = await rtc.applyAnswer(incomingAnswer.trim());
-      setPairedPeer(remotePeer);
-      const combined = await computeCombinedSafetyNumber(
-        syncState.safetyNumber,
-        remotePeer.safetyNumber
+      const { remotePeer, verifiedSafety } = await rtc.applyAnswer(
+        incomingAnswer.trim(),
+        syncState.safetyNumber
       );
-      setSharedSafety(combined);
+      setPairedPeer(remotePeer);
+      setSharedSafety(verifiedSafety);
       appendSyncLog({
         channel: 'WebRTC',
         direction: 'in',
         peerName: remotePeer.deviceName,
-        summary: 'Bestätigungs-Code angenommen – direkter Abgleich startet.',
+        summary: 'Antwort-Code erhalten – warte auf Bestätigung der Sicherheitsnummer.',
       });
-      pushToast('Verbindung wird aufgebaut', `Koppelt mit „${remotePeer.deviceName}“…`, 'info');
+      pushToast(
+        'Sicherheitsnummer vergleichen',
+        `Prüfe die 6 Symbole mit „${remotePeer.deviceName}“ und bestätige sie.`,
+        'info'
+      );
     } catch (err) {
       pushToast('Bestätigungs-Code ungültig', (err as Error).message, 'warning');
     }
@@ -219,8 +258,12 @@ export function P2PSyncModal() {
   };
 
   const handleFileExport = async () => {
-    if (filePass.length < 4) {
-      pushToast('Passwort nötig', 'Bitte vergib mindestens 4 Zeichen für die Datei.', 'warning');
+    if (filePass.length < MIN_EXPORT_PASSPHRASE_LENGTH) {
+      pushToast(
+        'Starkes Passwort nötig',
+        `Bitte vergib mindestens ${MIN_EXPORT_PASSPHRASE_LENGTH} Zeichen für die verschlüsselte Datei.`,
+        'warning'
+      );
       return;
     }
     const content = await exportEncryptedAetherFile(filePass);
@@ -261,14 +304,17 @@ export function P2PSyncModal() {
           onClick={() => setP2pModalOpen(false)}
         >
           <motion.div
+            ref={dialogRef}
             initial={{ opacity: 0, scale: 0.96, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
             transition={SPRING_BOUNCY}
             onClick={(e) => e.stopPropagation()}
             role="dialog"
+            aria-modal="true"
             aria-label="Geräte synchronisieren"
-            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto"
+            tabIndex={-1}
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto focus:outline-none"
           >
             <GlassSurface strong className="rounded-3xl p-5 sm:p-6 space-y-5">
               {/* Calm Consumer Header */}
@@ -515,10 +561,35 @@ export function P2PSyncModal() {
                                 onClick={handleFinishConnection}
                                 className="rounded-xl bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-500 transition-colors"
                               >
-                                Verbinden
+                                Prüfen
                               </button>
                             </div>
                           </div>
+
+                          {sharedSafety && (
+                            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 space-y-2 text-emerald-800 dark:text-emerald-200">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold">
+                                  Schritt 3: Sicherheitsnummer vergleichen (ECDH P-256)
+                                </span>
+                                <span className="text-base">{sharedSafety.emojiFingerprint.join(' ')}</span>
+                              </div>
+                              <div className="font-mono text-[11px] tabular-nums">
+                                {sharedSafety.safetyNumber}
+                              </div>
+                              <button
+                                type="button"
+                                disabled={safetyVerified}
+                                onClick={() => void handleConfirmSafetyNumber()}
+                                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 font-semibold text-white hover:bg-emerald-500 disabled:opacity-60 transition-colors"
+                              >
+                                <ShieldCheck className="h-4 w-4" />
+                                {safetyVerified
+                                  ? 'Bestätigt · E2E-Abgleich freigegeben'
+                                  : 'Symbole stimmen überein — E2E-Abgleich starten'}
+                              </button>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -563,7 +634,7 @@ export function P2PSyncModal() {
                           <button
                             type="button"
                             onClick={() => copyCode(answerCode, 'answer')}
-                            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 font-semibold text-white hover:bg-emerald-500 transition-colors"
+                            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-zinc-900 dark:bg-zinc-100 px-4 py-2.5 font-semibold text-white dark:text-zinc-900 hover:opacity-90 transition-opacity"
                           >
                             {copiedId === 'answer' ? (
                               <Check className="h-4 w-4" />
@@ -575,9 +646,27 @@ export function P2PSyncModal() {
                               : 'Bestätigungs-Code kopieren'}
                           </button>
                           {sharedSafety && (
-                            <div className="flex items-center justify-between rounded-xl bg-emerald-500/10 px-3 py-2 text-emerald-700 dark:text-emerald-300">
-                              <span>Sicherheits-Symbole abgleichen:</span>
-                              <span className="text-base">{sharedSafety.emojiFingerprint.join(' ')}</span>
+                            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 space-y-2 text-emerald-800 dark:text-emerald-200">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold">
+                                  Schritt 3: Sicherheits-Symbole abgleichen
+                                </span>
+                                <span className="text-base">{sharedSafety.emojiFingerprint.join(' ')}</span>
+                              </div>
+                              <div className="font-mono text-[11px] tabular-nums">
+                                {sharedSafety.safetyNumber}
+                              </div>
+                              <button
+                                type="button"
+                                disabled={safetyVerified}
+                                onClick={() => void handleConfirmSafetyNumber()}
+                                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 font-semibold text-white hover:bg-emerald-500 disabled:opacity-60 transition-colors"
+                              >
+                                <ShieldCheck className="h-4 w-4" />
+                                {safetyVerified
+                                  ? 'Bestätigt · E2E-Abgleich freigegeben'
+                                  : 'Symbole stimmen überein — E2E-Abgleich starten'}
+                              </button>
                             </div>
                           )}
                         </div>

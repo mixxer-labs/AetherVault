@@ -65,6 +65,9 @@ export function extractPlainTextFromBlocks(blocks: NoteBlock[]): string {
     if (b.tableData) {
       parts.push(b.tableData.map((r) => r.join(' ')).join(' '));
     }
+    if (b.type === 'attachment' && b.attachmentName) {
+      parts.push(b.attachmentName);
+    }
   }
   return parts.join('\n');
 }
@@ -149,6 +152,13 @@ export function blocksToMarkdown(blocks: NoteBlock[]): string {
       }
       case 'sketch': {
         lines.push(`![Skizze](${block.sketchDataUrl ?? ''})`);
+        break;
+      }
+      case 'attachment': {
+        const name = block.attachmentName ?? 'Anhang';
+        const isImg = Boolean(block.attachmentMime?.startsWith('image/'));
+        const target = block.attachmentDataUrl ?? '';
+        lines.push(isImg ? `![${name}](${target})` : `[Anhang: ${name}](${target})`);
         break;
       }
       case 'paragraph':

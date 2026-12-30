@@ -8,7 +8,8 @@ import {
   type FocusPreset,
 } from '../utils/focusTimer';
 
-const STORAGE_FOCUS_LOG_KEY = 'aether_focus_daily_log_v1';
+const STORAGE_FOCUS_LOG_KEY = 'aether:focus_daily_log_v1';
+const LEGACY_STORAGE_FOCUS_LOG_KEY = 'aether_focus_daily_log_v1';
 
 interface FocusTimerContextValue {
   preset: FocusPreset;
@@ -164,8 +165,15 @@ export function FocusTimerProvider({
 
   const [dailyLog, setDailyLog] = useState<FocusDailyLog>(() => {
     try {
-      const raw = localStorage.getItem(STORAGE_FOCUS_LOG_KEY);
-      return raw ? (JSON.parse(raw) as FocusDailyLog) : {};
+      const current = localStorage.getItem(STORAGE_FOCUS_LOG_KEY);
+      if (current) return JSON.parse(current) as FocusDailyLog;
+      const legacy = localStorage.getItem(LEGACY_STORAGE_FOCUS_LOG_KEY);
+      if (legacy) {
+        localStorage.setItem(STORAGE_FOCUS_LOG_KEY, legacy);
+        localStorage.removeItem(LEGACY_STORAGE_FOCUS_LOG_KEY);
+        return JSON.parse(legacy) as FocusDailyLog;
+      }
+      return {};
     } catch {
       return {};
     }
@@ -179,10 +187,12 @@ export function FocusTimerProvider({
   const onCompleteRef = useRef(onSessionComplete);
   onCompleteRef.current = onSessionComplete;
 
-  // Persist focus log locally
+  // Persist focus log locally only when entries exist
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_FOCUS_LOG_KEY, JSON.stringify(dailyLog));
+      if (Object.keys(dailyLog).length > 0) {
+        localStorage.setItem(STORAGE_FOCUS_LOG_KEY, JSON.stringify(dailyLog));
+      }
     } catch {
       // ignore storage quota
     }

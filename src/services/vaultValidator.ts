@@ -12,15 +12,15 @@ import type {
   ObjectType,
   VaultNote,
   VaultSnapshot,
+  WrappedKeyEnvelope,
 } from '../types';
 import type { EncryptedEnvelope } from './cryptoVault';
 
 /**
  * Zentrale Eingabe-Validierung & Härtung für alle Schnittstellen:
- * - P2P-Snapshots (WebRTC & BroadcastChannel)
- * - Verschlüsselte .aether-Archive
- * - Markdown-Importe
- * - Zero-Trust MCP JSON-RPC Parameter
+ * - Eigener Tresor: Strukturelle Typ-Prüfung OHNE stille Mengenlimits (kein Datenverlust)
+ * - Fremde Importe (P2P, .aether, Markdown): Harte Schutzlimits MIT sichtbaren Warnungen
+ * - Verschlüsselte Container & Key-Wrapping-Container (Schutz gegen KDF-Downgrade / DoS)
  * - Lokale Loopback-URLs
  */
 
@@ -72,6 +72,7 @@ export const VALID_BLOCK_TYPES: readonly BlockType[] = [
   'columns',
   'table',
   'sketch',
+  'attachment',
 ] as const;
 
 export const VALID_CALLOUT_TONES: readonly CalloutTone[] = [
@@ -83,13 +84,29 @@ export const VALID_CALLOUT_TONES: readonly CalloutTone[] = [
 
 export const MIN_PBKDF2_ITERATIONS = 100_000;
 export const MAX_PBKDF2_ITERATIONS = 1_000_000;
-export const MAX_SNAPSHOT_BYTES = 15 * 1024 * 1024; // 15 MB
+export const MAX_SNAPSHOT_BYTES = 15 * 1024 * 1024; // 15 MB for untrusted imports
+export const MAX_OWN_VAULT_BYTES = 256 * 1024 * 1024; // 256 MB for own vault JSON
 export const MAX_NOTES_PER_SNAPSHOT = 2_000;
+export const MAX_FOLDERS_PER_IMPORT = 200;
 export const MAX_BLOCKS_PER_NOTE = 500;
+export const MAX_VERSIONS_PER_IMPORT_NOTE = 30;
+export const MAX_CANVAS_NODES_PER_IMPORT = 500;
+export const MAX_CANVAS_EDGES_PER_IMPORT = 1_000;
 export const MAX_TEXT_LENGTH = 50_000;
 export const MAX_TITLE_LENGTH = 240;
 export const MAX_TAGS_PER_NOTE = 25;
 export const MAX_SKETCH_DATA_URL_LENGTH = 2 * 1024 * 1024; // 2 MB
+export const MAX_ATTACHMENT_DATA_URL_LENGTH = 7 * 1024 * 1024; // ~5 MB binary file in base64
+export const ALLOWED_ATTACHMENT_MIMES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'application/pdf',
+  'text/plain',
+  'text/csv',
+  'application/json',
+] as const;
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -148,7 +165,7 @@ export function isValidIsoDateTime(value: unknown): value is string {
   return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?Z?)?$/.test(value);
 }
 
-export function sanitizeTagList(raw: unknown): string[] {
+export function sanitizeTagList(raw: unknown, maxTags: number | null = MAX_TAGS_PER_NOTE): string[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
   const out: string[] = [];
@@ -158,13 +175,13 @@ export function sanitizeTagList(raw: unknown): string[] {
       .trim()
       .replace(/^#+/, '')
       .replace(/[\r\n\t]/g, '')
-      .slice(0, 48);
+      .slice(0, 120);
     if (!clean) continue;
     const key = clean.toLowerCase();
     if (!seen.has(key)) {
       seen.add(key);
-      out.push(clean);
-      if (out.length >= MAX_TAGS_PER_NOTE) break;
+      out.push(maxTags !== null ? clean.slice(0, 48) : clean);
+      if (maxTags !== null && out.length >= maxTags) break;
     }
   }
   return out;
@@ -179,6 +196,19 @@ export function isSafeSketchDataUrl(url: unknown): url is string {
     return false;
   }
   return /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(url);
+}
+
+/**
+ * Erlaubt ausschließlich sichere, base64-kodierte Anhänge (Bilder ohne SVG, PDF, TXT, CSV, JSON).
+ * Blockiert SVG/HTML/JS Data-URLs strikt gegen XSS.
+ */
+export function isSafeAttachmentDataUrl(url: unknown): url is string {
+  if (typeof url !== 'string' || url.length === 0 || url.length > MAX_ATTACHMENT_DATA_URL_LENGTH) {
+    return false;
+  }
+  return /^data:(image\/(png|jpeg|webp|gif)|application\/pdf|text\/plain|text\/csv|application\/json);base64,[A-Za-z0-9+/=]+$/.test(
+    url
+  );
 }
 
 /**
@@ -264,7 +294,7 @@ export function validateEncryptedEnvelope(
   if (
     typeof raw.ciphertextBase64 !== 'string' ||
     raw.ciphertextBase64.length === 0 ||
-    raw.ciphertextBase64.length > MAX_SNAPSHOT_BYTES * 1.5
+    raw.ciphertextBase64.length > MAX_OWN_VAULT_BYTES * 1.5
   ) {
     return { ok: false, error: 'Ungültige verschlüsselte Nutzdaten.' };
   }
@@ -282,11 +312,73 @@ export function validateEncryptedEnvelope(
   };
 }
 
-export function sanitizeNoteBlock(raw: unknown, fallbackId: string): NoteBlock | null {
+/**
+ * Validiert ein v2 WrappedKeyEnvelope vor dem Key-Unwrapping.
+ */
+export function validateWrappedKeyEnvelope(
+  raw: unknown
+): { ok: true; envelope: WrappedKeyEnvelope } | { ok: false; error: string } {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: 'Key-Wrapping-Container ist ungültig.' };
+  }
+  if (raw.alg !== 'AES-256-GCM' || raw.kdf !== 'PBKDF2-SHA256' || raw.version !== 2) {
+    return { ok: false, error: 'Nicht unterstütztes Key-Wrapping-Format.' };
+  }
+  const iterations = Number(raw.iterations);
+  if (
+    !Number.isInteger(iterations) ||
+    iterations < MIN_PBKDF2_ITERATIONS ||
+    iterations > MAX_PBKDF2_ITERATIONS
+  ) {
+    return {
+      ok: false,
+      error: `Ungültige PBKDF2-Iterationen im Schlüssel-Container.`,
+    };
+  }
+  if (typeof raw.saltHex !== 'string' || !/^[0-9a-fA-F]{32,64}$/.test(raw.saltHex)) {
+    return { ok: false, error: 'Ungültiger Salt-Wert im Schlüssel-Container.' };
+  }
+  if (typeof raw.ivHex !== 'string' || !/^[0-9a-fA-F]{24}$/.test(raw.ivHex)) {
+    return { ok: false, error: 'Ungültiger IV im Schlüssel-Container.' };
+  }
+  if (
+    typeof raw.wrappedKeyBase64 !== 'string' ||
+    raw.wrappedKeyBase64.length < 32 ||
+    raw.wrappedKeyBase64.length > 512
+  ) {
+    return { ok: false, error: 'Ungültiger verpackter Datenschlüssel.' };
+  }
+  return {
+    ok: true,
+    envelope: {
+      alg: 'AES-256-GCM',
+      kdf: 'PBKDF2-SHA256',
+      iterations,
+      saltHex: raw.saltHex,
+      ivHex: raw.ivHex,
+      wrappedKeyBase64: raw.wrappedKeyBase64,
+      version: 2,
+    },
+  };
+}
+
+function validateBlockInternal(
+  raw: unknown,
+  fallbackId: string,
+  applyCaps: boolean
+): NoteBlock | null {
   if (!isPlainObject(raw)) return null;
   const type = sanitizeEnum<BlockType>(raw.type, VALID_BLOCK_TYPES, 'paragraph');
-  const id = clampString(raw.id, 80, fallbackId) || fallbackId;
-  const content = clampString(raw.content, MAX_TEXT_LENGTH, '');
+  const id = applyCaps
+    ? clampString(raw.id, 80, fallbackId) || fallbackId
+    : typeof raw.id === 'string' && raw.id.trim()
+      ? raw.id
+      : fallbackId;
+  const content = applyCaps
+    ? clampString(raw.content, MAX_TEXT_LENGTH, '')
+    : typeof raw.content === 'string'
+      ? raw.content
+      : '';
 
   const block: NoteBlock = { id, type, content };
 
@@ -294,7 +386,11 @@ export function sanitizeNoteBlock(raw: unknown, fallbackId: string): NoteBlock |
     block.checked = Boolean(raw.checked);
   }
   if (type === 'toggle') {
-    block.toggleContent = clampString(raw.toggleContent, MAX_TEXT_LENGTH, '');
+    block.toggleContent = applyCaps
+      ? clampString(raw.toggleContent, MAX_TEXT_LENGTH, '')
+      : typeof raw.toggleContent === 'string'
+        ? raw.toggleContent
+        : '';
     block.toggleOpen = Boolean(raw.toggleOpen);
   }
   if (type === 'callout') {
@@ -304,43 +400,95 @@ export function sanitizeNoteBlock(raw: unknown, fallbackId: string): NoteBlock |
     block.language = clampString(raw.language, 32, 'text').replace(/[^a-zA-Z0-9_+#-]/g, '');
   }
   if (type === 'columns') {
-    block.leftColumn = clampString(raw.leftColumn, MAX_TEXT_LENGTH, '');
-    block.rightColumn = clampString(raw.rightColumn, MAX_TEXT_LENGTH, '');
+    block.leftColumn = applyCaps
+      ? clampString(raw.leftColumn, MAX_TEXT_LENGTH, '')
+      : typeof raw.leftColumn === 'string'
+        ? raw.leftColumn
+        : '';
+    block.rightColumn = applyCaps
+      ? clampString(raw.rightColumn, MAX_TEXT_LENGTH, '')
+      : typeof raw.rightColumn === 'string'
+        ? raw.rightColumn
+        : '';
   }
   if (type === 'table' && Array.isArray(raw.tableData)) {
-    block.tableData = raw.tableData
-      .slice(0, 100)
+    const rows = applyCaps ? raw.tableData.slice(0, 100) : raw.tableData;
+    block.tableData = rows
       .filter((row): row is unknown[] => Array.isArray(row))
-      .map((row) => row.slice(0, 20).map((cell) => clampString(cell, 500, '')));
+      .map((row) =>
+        (applyCaps ? row.slice(0, 20) : row).map((cell) =>
+          applyCaps ? clampString(cell, 500, '') : typeof cell === 'string' ? cell : ''
+        )
+      );
   }
   if (type === 'sketch' && isSafeSketchDataUrl(raw.sketchDataUrl)) {
     block.sketchDataUrl = raw.sketchDataUrl;
+  }
+  if (type === 'attachment') {
+    block.attachmentId = clampString(raw.attachmentId, 80, `${id}_att`);
+    block.attachmentName = clampString(raw.attachmentName, 180, 'Anhang').trim() || 'Anhang';
+    const rawMime = typeof raw.attachmentMime === 'string' ? raw.attachmentMime.toLowerCase() : '';
+    block.attachmentMime = (ALLOWED_ATTACHMENT_MIMES as readonly string[]).includes(rawMime)
+      ? rawMime
+      : 'application/octet-stream';
+    block.attachmentSize =
+      typeof raw.attachmentSize === 'number' && Number.isFinite(raw.attachmentSize) && raw.attachmentSize >= 0
+        ? Math.min(raw.attachmentSize, 50 * 1024 * 1024)
+        : 0;
+    if (isSafeAttachmentDataUrl(raw.attachmentDataUrl)) {
+      block.attachmentDataUrl = raw.attachmentDataUrl;
+    }
   }
 
   return block;
 }
 
-function sanitizeNoteVersions(raw: unknown): NoteVersion[] {
+export function sanitizeNoteBlock(raw: unknown, fallbackId: string): NoteBlock | null {
+  return validateBlockInternal(raw, fallbackId, true);
+}
+
+function validateVersionsInternal(
+  raw: unknown,
+  applyCaps: boolean,
+  warnings?: string[],
+  noteLabel?: string
+): NoteVersion[] {
   if (!Array.isArray(raw)) return [];
+  if (applyCaps && raw.length > MAX_VERSIONS_PER_IMPORT_NOTE && warnings) {
+    warnings.push(
+      `Notiz „${noteLabel ?? 'Unbenannt'}“: ${raw.length - MAX_VERSIONS_PER_IMPORT_NOTE} ältere Versionen überschritten das Import-Limit (${MAX_VERSIONS_PER_IMPORT_NOTE}).`
+    );
+  }
   const validAuthors: NoteVersion['author'][] = ['Nutzer', 'KI-Agent', 'Auto-Snapshot', 'Rollback'];
+  const limit = applyCaps ? Math.min(raw.length, MAX_VERSIONS_PER_IMPORT_NOTE) : raw.length;
   const out: NoteVersion[] = [];
-  for (let i = 0; i < Math.min(raw.length, 30); i++) {
+  for (let i = 0; i < limit; i++) {
     const v = raw[i];
     if (!isPlainObject(v)) continue;
-    const blocks = Array.isArray(v.blocks)
-      ? v.blocks
-          .slice(0, MAX_BLOCKS_PER_NOTE)
-          .map((b, idx) => sanitizeNoteBlock(b, `vblk_${i}_${idx}`))
-          .filter((b): b is NoteBlock => b !== null)
+    const rawBlocks = Array.isArray(v.blocks)
+      ? applyCaps
+        ? v.blocks.slice(0, MAX_BLOCKS_PER_NOTE)
+        : v.blocks
       : [];
+    const blocks = rawBlocks
+      .map((b, idx) => validateBlockInternal(b, `vblk_${i}_${idx}`, applyCaps))
+      .filter((b): b is NoteBlock => b !== null);
     out.push({
-      id: clampString(v.id, 80, `ver_${i}`),
+      id: applyCaps ? clampString(v.id, 80, `ver_${i}`) : typeof v.id === 'string' ? v.id : `ver_${i}`,
       timestamp: typeof v.timestamp === 'number' && Number.isFinite(v.timestamp) ? v.timestamp : Date.now(),
-      label: clampString(v.label, 120, 'Snapshot'),
+      label: applyCaps
+        ? clampString(v.label, 120, 'Snapshot')
+        : typeof v.label === 'string'
+          ? v.label
+          : 'Snapshot',
       author: sanitizeEnum(v.author, validAuthors, 'Auto-Snapshot'),
-      title: clampString(v.title, MAX_TITLE_LENGTH, 'Notiz'),
+      title: applyCaps
+        ? clampString(v.title, MAX_TITLE_LENGTH, 'Notiz')
+        : typeof v.title === 'string'
+          ? v.title
+          : 'Notiz',
       blocks,
-      tags: sanitizeTagList(v.tags),
+      tags: sanitizeTagList(v.tags, applyCaps ? MAX_TAGS_PER_NOTE : null),
       status: sanitizeEnum(v.status, VALID_STATUSES, 'Aktiv'),
       priority: sanitizeEnum(v.priority, VALID_PRIORITIES, 'Mittel'),
     });
@@ -348,14 +496,31 @@ function sanitizeNoteVersions(raw: unknown): NoteVersion[] {
   return out;
 }
 
-export function sanitizeVaultNote(raw: unknown, fallbackFolderId: string): VaultNote | null {
+function validateVaultNoteInternal(
+  raw: unknown,
+  fallbackFolderId: string,
+  applyCaps: boolean,
+  warnings?: string[]
+): VaultNote | null {
   if (!isPlainObject(raw)) return null;
-  const id = clampString(raw.id, 100, '').trim();
+  const id = (applyCaps ? clampString(raw.id, 100, '') : typeof raw.id === 'string' ? raw.id : '').trim();
   if (!id) return null;
 
-  const rawBlocks = Array.isArray(raw.blocks) ? raw.blocks.slice(0, MAX_BLOCKS_PER_NOTE) : [];
+  const title = applyCaps
+    ? clampString(raw.title, MAX_TITLE_LENGTH, 'Unbenannte Notiz') || 'Unbenannte Notiz'
+    : typeof raw.title === 'string' && raw.title.length > 0
+      ? raw.title
+      : 'Unbenannte Notiz';
+
+  const rawBlocksArray = Array.isArray(raw.blocks) ? raw.blocks : [];
+  if (applyCaps && rawBlocksArray.length > MAX_BLOCKS_PER_NOTE && warnings) {
+    warnings.push(
+      `Notiz „${title}“: ${rawBlocksArray.length - MAX_BLOCKS_PER_NOTE} Blöcke überschritten das Import-Limit (${MAX_BLOCKS_PER_NOTE}).`
+    );
+  }
+  const rawBlocks = applyCaps ? rawBlocksArray.slice(0, MAX_BLOCKS_PER_NOTE) : rawBlocksArray;
   const blocks = rawBlocks
-    .map((b, idx) => sanitizeNoteBlock(b, `${id}_b_${idx}`))
+    .map((b, idx) => validateBlockInternal(b, `${id}_b_${idx}`, applyCaps))
     .filter((b): b is NoteBlock => b !== null);
 
   if (blocks.length === 0) {
@@ -367,13 +532,18 @@ export function sanitizeVaultNote(raw: unknown, fallbackFolderId: string): Vault
 
   return {
     id,
-    title: clampString(raw.title, MAX_TITLE_LENGTH, 'Unbenannte Notiz') || 'Unbenannte Notiz',
+    title,
     icon,
-    folderId: clampString(raw.folderId, 80, fallbackFolderId) || fallbackFolderId,
+    folderId:
+      (applyCaps
+        ? clampString(raw.folderId, 80, fallbackFolderId)
+        : typeof raw.folderId === 'string' && raw.folderId.trim()
+          ? raw.folderId
+          : fallbackFolderId) || fallbackFolderId,
     objectType: sanitizeEnum(raw.objectType, VALID_OBJECT_TYPES, 'Notiz'),
     status: sanitizeEnum(raw.status, VALID_STATUSES, 'Aktiv'),
     priority: sanitizeEnum(raw.priority, VALID_PRIORITIES, 'Mittel'),
-    tags: sanitizeTagList(raw.tags),
+    tags: sanitizeTagList(raw.tags, applyCaps ? MAX_TAGS_PER_NOTE : null),
     pinned: Boolean(raw.pinned),
     tint: sanitizeEnum(raw.tint, VALID_TINTS, 'neutral'),
     aiBlinded: Boolean(raw.aiBlinded),
@@ -383,7 +553,7 @@ export function sanitizeVaultNote(raw: unknown, fallbackFolderId: string): Vault
     isDailyNote: Boolean(raw.isDailyNote),
     dailyDate: isValidIsoDate(raw.dailyDate) ? raw.dailyDate : undefined,
     blocks,
-    versions: sanitizeNoteVersions(raw.versions),
+    versions: validateVersionsInternal(raw.versions, applyCaps, warnings, title),
     createdAt: typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt) ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : now,
     version:
@@ -398,81 +568,222 @@ export function sanitizeVaultNote(raw: unknown, fallbackFolderId: string): Vault
   };
 }
 
+export function sanitizeVaultNote(raw: unknown, fallbackFolderId: string): VaultNote | null {
+  return validateVaultNoteInternal(raw, fallbackFolderId, true);
+}
+
 /**
- * Validiert & bereinigt einen eingehenden VaultSnapshot (P2P, Tab-Mesh, .aether-Import).
+ * Validiert eine eigene persistierte Notiz OHNE Mengen- oder Längen-Kürzung.
  */
-export function sanitizeIncomingSnapshot(
-  raw: unknown
-): { ok: true; snapshot: Pick<VaultSnapshot, 'folders' | 'notes' | 'canvasNodes' | 'canvasEdges'> } | { ok: false; error: string } {
-  if (!isPlainObject(raw)) {
-    return { ok: false, error: 'Snapshot-Struktur ist ungültig.' };
-  }
+export function validateOwnVaultNote(raw: unknown, fallbackFolderId: string): VaultNote | null {
+  return validateVaultNoteInternal(raw, fallbackFolderId, false);
+}
 
+function validateFoldersInternal(
+  raw: unknown,
+  applyCaps: boolean,
+  warnings?: string[]
+): Folder[] | null {
+  if (!Array.isArray(raw)) return null;
+  if (applyCaps && raw.length > MAX_FOLDERS_PER_IMPORT && warnings) {
+    warnings.push(
+      `${raw.length - MAX_FOLDERS_PER_IMPORT} Ordner überschritten das Import-Limit (${MAX_FOLDERS_PER_IMPORT}) und wurden nicht übernommen.`
+    );
+  }
+  const source = applyCaps ? raw.slice(0, MAX_FOLDERS_PER_IMPORT) : raw;
   const folders: Folder[] = [];
-  if (Array.isArray(raw.folders)) {
-    for (const f of raw.folders.slice(0, 200)) {
-      if (!isPlainObject(f)) continue;
-      const id = clampString(f.id, 80, '').trim();
-      const name = clampString(f.name, 80, '').trim();
-      if (!id || !name) continue;
-      folders.push({
-        id,
-        name,
-        icon: clampString(f.icon, 24, 'folder'),
-        createdAt: typeof f.createdAt === 'number' && Number.isFinite(f.createdAt) ? f.createdAt : Date.now(),
-      });
-    }
+  for (const f of source) {
+    if (!isPlainObject(f)) continue;
+    const id = (applyCaps ? clampString(f.id, 80, '') : typeof f.id === 'string' ? f.id : '').trim();
+    const name = (applyCaps ? clampString(f.name, 80, '') : typeof f.name === 'string' ? f.name : '').trim();
+    if (!id || !name) continue;
+    folders.push({
+      id,
+      name,
+      icon: clampString(f.icon, 24, 'folder'),
+      createdAt: typeof f.createdAt === 'number' && Number.isFinite(f.createdAt) ? f.createdAt : Date.now(),
+    });
   }
+  return folders;
+}
 
+function validateCanvasNodesInternal(
+  raw: unknown,
+  applyCaps: boolean,
+  warnings?: string[]
+): CanvasNode[] {
+  if (!Array.isArray(raw)) return [];
+  if (applyCaps && raw.length > MAX_CANVAS_NODES_PER_IMPORT && warnings) {
+    warnings.push(
+      `${raw.length - MAX_CANVAS_NODES_PER_IMPORT} Canvas-Karten überschritten das Import-Limit (${MAX_CANVAS_NODES_PER_IMPORT}).`
+    );
+  }
+  const source = applyCaps ? raw.slice(0, MAX_CANVAS_NODES_PER_IMPORT) : raw;
+  const canvasNodes: CanvasNode[] = [];
+  for (const cn of source) {
+    if (!isPlainObject(cn)) continue;
+    const id = (applyCaps ? clampString(cn.id, 80, '') : typeof cn.id === 'string' ? cn.id : '').trim();
+    if (!id) continue;
+    canvasNodes.push({
+      id,
+      kind: cn.kind === 'note' ? 'note' : 'card',
+      noteId: typeof cn.noteId === 'string' ? cn.noteId : undefined,
+      title: applyCaps
+        ? clampString(cn.title, 160, 'Karte')
+        : typeof cn.title === 'string'
+          ? cn.title
+          : 'Karte',
+      body: applyCaps
+        ? clampString(cn.body, 2000, '')
+        : typeof cn.body === 'string'
+          ? cn.body
+          : '',
+      x: typeof cn.x === 'number' && Number.isFinite(cn.x) ? cn.x : 120,
+      y: typeof cn.y === 'number' && Number.isFinite(cn.y) ? cn.y : 120,
+      width: typeof cn.width === 'number' && Number.isFinite(cn.width) ? Math.max(120, cn.width) : 250,
+      height: typeof cn.height === 'number' && Number.isFinite(cn.height) ? Math.max(60, cn.height) : 130,
+      tint: sanitizeEnum(cn.tint, VALID_TINTS, 'neutral'),
+    });
+  }
+  return canvasNodes;
+}
+
+function validateCanvasEdgesInternal(
+  raw: unknown,
+  applyCaps: boolean,
+  warnings?: string[]
+): CanvasEdge[] {
+  if (!Array.isArray(raw)) return [];
+  if (applyCaps && raw.length > MAX_CANVAS_EDGES_PER_IMPORT && warnings) {
+    warnings.push(
+      `${raw.length - MAX_CANVAS_EDGES_PER_IMPORT} Canvas-Verbindungen überschritten das Import-Limit (${MAX_CANVAS_EDGES_PER_IMPORT}).`
+    );
+  }
+  const source = applyCaps ? raw.slice(0, MAX_CANVAS_EDGES_PER_IMPORT) : raw;
+  const canvasEdges: CanvasEdge[] = [];
+  for (const ce of source) {
+    if (!isPlainObject(ce)) continue;
+    const id = (applyCaps ? clampString(ce.id, 80, '') : typeof ce.id === 'string' ? ce.id : '').trim();
+    const fromNodeId = (
+      applyCaps ? clampString(ce.fromNodeId, 80, '') : typeof ce.fromNodeId === 'string' ? ce.fromNodeId : ''
+    ).trim();
+    const toNodeId = (
+      applyCaps ? clampString(ce.toNodeId, 80, '') : typeof ce.toNodeId === 'string' ? ce.toNodeId : ''
+    ).trim();
+    if (!id || !fromNodeId || !toNodeId) continue;
+    canvasEdges.push({
+      id,
+      fromNodeId,
+      toNodeId,
+      label: typeof ce.label === 'string' ? (applyCaps ? ce.label.slice(0, 80) : ce.label) : undefined,
+    });
+  }
+  return canvasEdges;
+}
+
+/**
+ * Validiert den EIGENEN persistierten Tresor (v1-Snapshot oder v2-Metadaten) strukturell,
+ * OHNE jemals Notizen, Blöcke, Ordner, Versionen oder Canvas-Objekte abzuschneiden.
+ */
+export function validateOwnVaultSnapshot(
+  raw: unknown
+):
+  | {
+      ok: true;
+      snapshot: Pick<VaultSnapshot, 'folders' | 'notes' | 'canvasNodes' | 'canvasEdges'>;
+    }
+  | { ok: false; error: string } {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: 'Tresor-Struktur ist kein gültiges Objekt.' };
+  }
+  if (!Array.isArray(raw.notes)) {
+    return { ok: false, error: 'Tresor enthält keine gültige Notiz-Liste.' };
+  }
+  const folders = validateFoldersInternal(raw.folders, false) ?? [];
   const defaultFolderId = folders[0]?.id ?? 'folder-alltag';
   const notes: VaultNote[] = [];
-  if (Array.isArray(raw.notes)) {
-    for (const n of raw.notes.slice(0, MAX_NOTES_PER_SNAPSHOT)) {
-      const clean = sanitizeVaultNote(n, defaultFolderId);
-      if (clean) notes.push(clean);
+  for (const n of raw.notes) {
+    const valid = validateOwnVaultNote(n, defaultFolderId);
+    if (!valid) {
+      return { ok: false, error: 'Mindestens eine Notiz im Tresor ist beschädigt.' };
     }
+    notes.push(valid);
   }
-
-  const canvasNodes: CanvasNode[] = [];
-  if (Array.isArray(raw.canvasNodes)) {
-    for (const cn of raw.canvasNodes.slice(0, 500)) {
-      if (!isPlainObject(cn)) continue;
-      const id = clampString(cn.id, 80, '').trim();
-      if (!id) continue;
-      canvasNodes.push({
-        id,
-        kind: cn.kind === 'note' ? 'note' : 'card',
-        noteId: typeof cn.noteId === 'string' ? cn.noteId.slice(0, 100) : undefined,
-        title: clampString(cn.title, 160, 'Karte'),
-        body: clampString(cn.body, 2000, ''),
-        x: typeof cn.x === 'number' && Number.isFinite(cn.x) ? Math.max(-10_000, Math.min(10_000, cn.x)) : 120,
-        y: typeof cn.y === 'number' && Number.isFinite(cn.y) ? Math.max(-10_000, Math.min(10_000, cn.y)) : 120,
-        width: typeof cn.width === 'number' && Number.isFinite(cn.width) ? Math.max(140, Math.min(800, cn.width)) : 250,
-        height: typeof cn.height === 'number' && Number.isFinite(cn.height) ? Math.max(80, Math.min(600, cn.height)) : 130,
-        tint: sanitizeEnum(cn.tint, VALID_TINTS, 'neutral'),
-      });
-    }
-  }
-
-  const canvasEdges: CanvasEdge[] = [];
-  if (Array.isArray(raw.canvasEdges)) {
-    for (const ce of raw.canvasEdges.slice(0, 1000)) {
-      if (!isPlainObject(ce)) continue;
-      const id = clampString(ce.id, 80, '').trim();
-      const fromNodeId = clampString(ce.fromNodeId, 80, '').trim();
-      const toNodeId = clampString(ce.toNodeId, 80, '').trim();
-      if (!id || !fromNodeId || !toNodeId) continue;
-      canvasEdges.push({
-        id,
-        fromNodeId,
-        toNodeId,
-        label: typeof ce.label === 'string' ? ce.label.slice(0, 80) : undefined,
-      });
-    }
-  }
+  const canvasNodes = validateCanvasNodesInternal(raw.canvasNodes, false);
+  const canvasEdges = validateCanvasEdgesInternal(raw.canvasEdges, false);
 
   return {
     ok: true,
     snapshot: { folders, notes, canvasNodes, canvasEdges },
+  };
+}
+
+/**
+ * Validiert eigene v2-Tresor-Metadaten (Ordner + Canvas) ohne Mengen-Kürzung.
+ */
+export function validateOwnVaultMeta(
+  raw: unknown
+):
+  | {
+      ok: true;
+      meta: Pick<VaultSnapshot, 'folders' | 'canvasNodes' | 'canvasEdges'>;
+    }
+  | { ok: false; error: string } {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: 'Tresor-Metadaten sind kein gültiges Objekt.' };
+  }
+  if (!Array.isArray(raw.folders)) {
+    return { ok: false, error: 'Tresor-Metadaten enthalten keine gültige Ordnerliste.' };
+  }
+  const folders = validateFoldersInternal(raw.folders, false) ?? [];
+  const canvasNodes = validateCanvasNodesInternal(raw.canvasNodes, false);
+  const canvasEdges = validateCanvasEdgesInternal(raw.canvasEdges, false);
+  return {
+    ok: true,
+    meta: { folders, canvasNodes, canvasEdges },
+  };
+}
+
+/**
+ * Validiert & bereinigt einen FREMDEINGEHENDEN VaultSnapshot (P2P, Tab-Mesh, .aether-Import).
+ * Liefert bei jeder Kürzung explizite Warnungen statt stillem Datenverlust.
+ */
+export function sanitizeIncomingSnapshot(
+  raw: unknown
+):
+  | {
+      ok: true;
+      snapshot: Pick<VaultSnapshot, 'folders' | 'notes' | 'canvasNodes' | 'canvasEdges'>;
+      warnings: string[];
+    }
+  | { ok: false; error: string } {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: 'Snapshot-Struktur ist ungültig.' };
+  }
+
+  const warnings: string[] = [];
+  const folders = validateFoldersInternal(raw.folders, true, warnings) ?? [];
+
+  const defaultFolderId = folders[0]?.id ?? 'folder-alltag';
+  const notes: VaultNote[] = [];
+  if (Array.isArray(raw.notes)) {
+    if (raw.notes.length > MAX_NOTES_PER_SNAPSHOT) {
+      warnings.push(
+        `${raw.notes.length - MAX_NOTES_PER_SNAPSHOT} Notizen überschritten das Import-Limit (${MAX_NOTES_PER_SNAPSHOT}) und wurden nicht übernommen.`
+      );
+    }
+    for (const n of raw.notes.slice(0, MAX_NOTES_PER_SNAPSHOT)) {
+      const clean = validateVaultNoteInternal(n, defaultFolderId, true, warnings);
+      if (clean) notes.push(clean);
+    }
+  }
+
+  const canvasNodes = validateCanvasNodesInternal(raw.canvasNodes, true, warnings);
+  const canvasEdges = validateCanvasEdgesInternal(raw.canvasEdges, true, warnings);
+
+  return {
+    ok: true,
+    snapshot: { folders, notes, canvasNodes, canvasEdges },
+    warnings,
   };
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
@@ -37,6 +37,7 @@ import {
   Minimize2,
   Minus,
   MoreHorizontal,
+  Paperclip,
   PenLine,
   PenTool,
   Pin,
@@ -47,8 +48,10 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   SmilePlus,
+  Sparkles,
   Strikethrough,
   Table2,
+  Timer,
   Trash2,
   Type,
   Undo2,
@@ -83,286 +86,31 @@ import {
   undoHistory,
   type HistoryStack,
 } from '../utils/undoStack';
-import { isSafeSketchDataUrl } from '../services/vaultValidator';
+import { isSafeAttachmentDataUrl, isSafeSketchDataUrl } from '../services/vaultValidator';
+import {
+  sharedEphemeralClipboard,
+  type EphemeralClipboardState,
+} from '../utils/ephemeralClipboard';
+import { detectOnDeviceAiCapability, summarizeTextOnDevice } from '../services/onDeviceAi';
 import { renderFormattedInline } from '../utils/inlineFormat';
 import { formatRelativeTimeDe, getTintVisualTokens } from '../utils/consumerFormat';
 import { GlassSurface } from './GlassSurface';
+import {
+  createEmptyBlock,
+  OBJECT_TYPES,
+  PAGE_ICON_PRESETS,
+  PRIORITY_LIST,
+  SLASH_ITEMS,
+  STATUS_LIST,
+  TINT_OPTIONS,
+} from './editor/blockEditorConfig';
+import { AutoTextarea } from './editor/AutoTextarea';
+import { AttachmentBlock } from './editor/AttachmentBlock';
+import { SketchCanvasBlock } from './editor/SketchCanvasBlock';
+import { NoteDiscoveryFooter } from './editor/NoteDiscoveryFooter';
+import { NoteOutlineSidebar } from './editor/NoteOutlineSidebar';
 
-interface SlashItem {
-  type: BlockType;
-  label: string;
-  hint: string;
-  icon: React.ReactNode;
-}
 
-const SLASH_ITEMS: SlashItem[] = [
-  { type: 'paragraph', label: 'Absatz', hint: 'Fließtext', icon: <Type className="h-4 w-4" /> },
-  { type: 'h1', label: 'Überschrift 1', hint: '# Großer Titel', icon: <Heading1 className="h-4 w-4" /> },
-  { type: 'h2', label: 'Überschrift 2', hint: '## Abschnitt', icon: <Heading2 className="h-4 w-4" /> },
-  { type: 'h3', label: 'Überschrift 3', hint: '### Unterpunkt', icon: <Heading3 className="h-4 w-4" /> },
-  { type: 'todo', label: 'Checkliste', hint: '[] Aufgabe', icon: <CheckSquare className="h-4 w-4" /> },
-  { type: 'bullet', label: 'Aufzählung', hint: '- Listenpunkt', icon: <List className="h-4 w-4" /> },
-  { type: 'numbered', label: 'Nummerierte Liste', hint: '1. Schritt', icon: <ListOrdered className="h-4 w-4" /> },
-  { type: 'callout', label: 'Hinweis-Box (Callout)', hint: 'Info, Idee, Warnung', icon: <Info className="h-4 w-4" /> },
-  { type: 'toggle', label: 'Toggle-Bereich', hint: 'Aufklappbarer Inhalt', icon: <ChevronRight className="h-4 w-4" /> },
-  { type: 'columns', label: '2-Spalten-Layout', hint: 'Nebeneinander schreiben', icon: <Columns2 className="h-4 w-4" /> },
-  { type: 'table', label: 'Mini-Tabelle', hint: 'Zeilen & Spalten inline', icon: <Table2 className="h-4 w-4" /> },
-  { type: 'code', label: 'Code-Block', hint: '``` Quellcode', icon: <Code2 className="h-4 w-4" /> },
-  { type: 'quote', label: 'Zitat', hint: '> Hervorhebung', icon: <Quote className="h-4 w-4" /> },
-  { type: 'sketch', label: 'Skizzen-Block', hint: 'Freihand-Canvas', icon: <PenTool className="h-4 w-4" /> },
-  { type: 'divider', label: 'Trennlinie', hint: '--- Horizontale Linie', icon: <Minus className="h-4 w-4" /> },
-];
-
-const OBJECT_TYPES: ObjectType[] = ['Notiz', 'Projekt', 'Aufgabe', 'Wissen', 'Meeting', 'Buch'];
-const STATUS_LIST: NoteStatus[] = ['Entwurf', 'Aktiv', 'Wartend', 'Erledigt'];
-const PRIORITY_LIST: NotePriority[] = ['Niedrig', 'Mittel', 'Hoch'];
-const TINT_OPTIONS: { value: CardTint; label: string; dot: string }[] = [
-  { value: 'neutral', label: 'Neutral', dot: 'bg-slate-400' },
-  { value: 'sky', label: 'Himmel', dot: 'bg-sky-400' },
-  { value: 'indigo', label: 'Indigo', dot: 'bg-indigo-400' },
-  { value: 'emerald', label: 'Smaragd', dot: 'bg-emerald-400' },
-  { value: 'amber', label: 'Bernstein', dot: 'bg-amber-400' },
-  { value: 'rose', label: 'Rosé', dot: 'bg-rose-400' },
-  { value: 'violet', label: 'Violett', dot: 'bg-violet-400' },
-];
-
-const PAGE_ICON_PRESETS = [
-  '📝', '💡', '🎯', '🚀', '📚', '🗓️', '🧠',
-  '🛡️', '🌿', '⚡', '🎨', '🔑', '🌙', '📌',
-];
-
-function createEmptyBlock(type: BlockType = 'paragraph'): NoteBlock {
-  const id = `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  if (type === 'columns') {
-    return { id, type, content: '', leftColumn: 'Linke Spalte…', rightColumn: 'Rechte Spalte…' };
-  }
-  if (type === 'table') {
-    return {
-      id,
-      type,
-      content: '',
-      tableData: [
-        ['Spalte A', 'Spalte B', 'Status'],
-        ['Eintrag 1', 'Beschreibung', 'Aktiv'],
-      ],
-    };
-  }
-  if (type === 'callout') {
-    return { id, type, content: '', calloutTone: 'info' };
-  }
-  if (type === 'toggle') {
-    return { id, type, content: 'Aufklappbarer Abschnitt', toggleContent: '', toggleOpen: true };
-  }
-  if (type === 'code') {
-    return { id, type, content: '', language: 'typescript' };
-  }
-  if (type === 'todo') {
-    return { id, type, content: '', checked: false };
-  }
-  return { id, type, content: '' };
-}
-
-/** Auto-sizing textarea that always fits wrapped lines cleanly on Desktop and Mobile */
-function AutoTextarea({
-  inputRef,
-  className = '',
-  value,
-  ...props
-}: React.TextareaHTMLAttributes<HTMLTextAreaElement> & {
-  inputRef?: (el: HTMLTextAreaElement | null) => void;
-}) {
-  const localRef = useRef<HTMLTextAreaElement | null>(null);
-
-  const syncHeight = () => {
-    const el = localRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${el.scrollHeight}px`;
-  };
-
-  useLayoutEffect(() => {
-    syncHeight();
-  }, [value]);
-
-  useEffect(() => {
-    const handleResize = () => syncHeight();
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
-  return (
-    <textarea
-      {...props}
-      rows={1}
-      value={value}
-      ref={(el) => {
-        localRef.current = el;
-        inputRef?.(el);
-      }}
-      className={`overflow-hidden resize-none ${className}`}
-    />
-  );
-}
-
-/** Eingebetteter HTML5-Skizzenblock */
-function SketchCanvasBlock({
-  dataUrl,
-  onSave,
-}: {
-  dataUrl?: string;
-  onSave: (url: string) => void;
-}) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const drawingRef = useRef(false);
-  const [color, setColor] = useState('#38BDF8');
-  const [strokeWidth, setStrokeWidth] = useState(3);
-  const [eraser, setEraser] = useState(false);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    if (dataUrl) {
-      const img = new Image();
-      img.onload = () => {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      };
-      img.src = dataUrl;
-    }
-  }, []);
-
-  const getCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current!;
-    const rect = canvas.getBoundingClientRect();
-    return {
-      x: ((e.clientX - rect.left) / rect.width) * canvas.width,
-      y: ((e.clientY - rect.top) / rect.height) * canvas.height,
-    };
-  };
-
-  const handleDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    canvas.setPointerCapture(e.pointerId);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    drawingRef.current = true;
-    const { x, y } = getCoords(e);
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-  };
-
-  const handleMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!drawingRef.current) return;
-    const canvas = canvasRef.current;
-    const ctx = canvas?.getContext('2d');
-    if (!canvas || !ctx) return;
-    const { x, y } = getCoords(e);
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    if (eraser) {
-      ctx.globalCompositeOperation = 'destination-out';
-      ctx.lineWidth = strokeWidth * 4;
-    } else {
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.strokeStyle = color;
-      ctx.lineWidth = strokeWidth;
-    }
-    ctx.lineTo(x, y);
-    ctx.stroke();
-  };
-
-  const handleUp = () => {
-    if (!drawingRef.current) return;
-    drawingRef.current = false;
-    const canvas = canvasRef.current;
-    if (canvas) {
-      onSave(canvas.toDataURL('image/png'));
-    }
-  };
-
-  const clearSketch = () => {
-    const canvas = canvasRef.current;
-    const ctx = canvas?.getContext('2d');
-    if (!canvas || !ctx) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    onSave('');
-  };
-
-  return (
-    <div className="rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/70 dark:bg-slate-900/50 p-3">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-1.5">
-          {['#38BDF8', '#A78BFA', '#34D399', '#FBBF24', '#FB7185', '#F8FAFC', '#0F172A'].map((c) => (
-            <button
-              key={c}
-              type="button"
-              aria-label={`Stiftfarbe ${c}`}
-              onClick={() => {
-                setColor(c);
-                setEraser(false);
-              }}
-              className={`h-5 w-5 rounded-full border transition-transform ${
-                !eraser && color === c ? 'scale-115 ring-2 ring-sky-400 border-white' : 'border-slate-400/40'
-              }`}
-              style={{ backgroundColor: c }}
-            />
-          ))}
-          <span className="mx-1 text-slate-400">|</span>
-          {[2, 4, 7].map((w) => (
-            <button
-              key={w}
-              type="button"
-              onClick={() => setStrokeWidth(w)}
-              className={`px-2 py-0.5 rounded-md ${
-                strokeWidth === w
-                  ? 'bg-sky-500/20 text-sky-600 dark:text-sky-300 font-medium'
-                  : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              {w}px
-            </button>
-          ))}
-        </div>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setEraser((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 transition-colors ${
-              eraser
-                ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
-                : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-white/10'
-            }`}
-          >
-            <Eraser className="h-3.5 w-3.5" />
-            Radierer
-          </button>
-          <button
-            type="button"
-            onClick={clearSketch}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-slate-500 hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Leeren
-          </button>
-        </div>
-      </div>
-      <canvas
-        ref={canvasRef}
-        width={760}
-        height={240}
-        onPointerDown={handleDown}
-        onPointerMove={handleMove}
-        onPointerUp={handleUp}
-        onPointerLeave={handleUp}
-        data-testid="sketch-canvas"
-        className="w-full h-48 rounded-lg bg-white/80 dark:bg-slate-950/75 border border-slate-200/70 dark:border-white/10 cursor-crosshair touch-none"
-      />
-    </div>
-  );
-}
 
 interface BlockEditorProps {
   note: VaultNote;
@@ -388,6 +136,7 @@ export function BlockEditor({
     focusMode,
     setFocusMode,
     preferences,
+    security,
     pushToast,
   } = useVault();
 
@@ -409,6 +158,25 @@ export function BlockEditor({
     createHistoryStack(note.blocks)
   );
   const lastHistoryPushRef = useRef<number>(0);
+
+  // Phase 5: Ephemeral 30s Clipboard & Optional Browser-Native On-Device AI
+  const [ephemeralClip, setEphemeralClip] = useState<EphemeralClipboardState | null>(null);
+  const [onDeviceAiAvailable, setOnDeviceAiAvailable] = useState(false);
+  const [aiSummarizing, setAiSummarizing] = useState(false);
+
+  useEffect(() => {
+    return sharedEphemeralClipboard.subscribe((st) => setEphemeralClip(st));
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void detectOnDeviceAiCapability().then((cap) => {
+      if (active) setOnDeviceAiAvailable(cap.available);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const metrics = useMemo(() => computeNoteMetrics(note.blocks), [note.blocks]);
   const folderName = folders.find((f) => f.id === note.folderId)?.name ?? 'Alltag';
@@ -473,6 +241,45 @@ export function BlockEditor({
     navigator.clipboard?.writeText(plain).catch(() => {});
     pushToast('Als reinen Text kopiert', note.title, 'success');
     setMoreMenuOpen(false);
+  };
+
+  const handleCopyEphemeral = async (text: string, label: string) => {
+    const res = await sharedEphemeralClipboard.copySensitive(text, label, 30);
+    if (res.ok) {
+      pushToast(
+        'Sicher kopiert (30 s)',
+        `${label} wird bei aktivem Tab in 30 Sekunden aus der Zwischenablage geleert.`,
+        'info'
+      );
+    } else {
+      pushToast('Kopieren fehlgeschlagen', res.error ?? 'Kein Zugriff auf Zwischenablage.', 'warning');
+    }
+    setMoreMenuOpen(false);
+  };
+
+  const handleOnDeviceSummarize = async () => {
+    if (note.aiBlinded || !onDeviceAiAvailable) return;
+    setMoreMenuOpen(false);
+    setAiSummarizing(true);
+    try {
+      const plain = `${note.title}\n\n${extractPlainTextFromBlocks(note.blocks)}`;
+      const res = await summarizeTextOnDevice(plain, { aiBlinded: note.aiBlinded });
+      if (!res.ok) {
+        pushToast('Lokale Zusammenfassung', res.error, 'warning');
+        return;
+      }
+      const summaryBlock: NoteBlock = {
+        ...createEmptyBlock('callout'),
+        calloutTone: 'info',
+        content: `Lokale Zusammenfassung (On-Device): ${res.summary}`,
+      };
+      const nextBlocks = [...note.blocks, summaryBlock];
+      setBlockHistory((prev) => pushHistory(prev, nextBlocks));
+      updateNote(note.id, { blocks: nextBlocks }, 'Lokale On-Device-Zusammenfassung');
+      pushToast('Zusammenfassung ergänzt', 'Rein lokal im Browser erstellt.', 'success');
+    } finally {
+      setAiSummarizing(false);
+    }
   };
 
   const handlePrintNote = () => {
@@ -1237,6 +1044,31 @@ export function BlockEditor({
                         </button>
                         <button
                           type="button"
+                          data-testid="ephemeral-copy-note"
+                          onClick={() =>
+                            void handleCopyEphemeral(
+                              `${note.title}\n\n${extractPlainTextFromBlocks(note.blocks)}`,
+                              note.title || 'Notiz'
+                            )
+                          }
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-amber-700 dark:text-amber-300 hover:bg-amber-500/10"
+                        >
+                          <Timer className="h-3.5 w-3.5 shrink-0" />
+                          Sicher kopieren (30 s)
+                        </button>
+                        {onDeviceAiAvailable && !note.aiBlinded && (
+                          <button
+                            type="button"
+                            disabled={aiSummarizing}
+                            onClick={() => void handleOnDeviceSummarize()}
+                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-sky-600 dark:text-sky-300 hover:bg-sky-500/10 disabled:opacity-50"
+                          >
+                            <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                            {aiSummarizing ? 'Fasse lokal zusammen…' : 'Lokal zusammenfassen'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
                           onClick={handleDownloadMarkdown}
                           className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
                         >
@@ -1271,6 +1103,37 @@ export function BlockEditor({
             </div>
           </div>
         </div>
+
+        {/* Ephemeral Clipboard Countdown Strip (when active) */}
+        {ephemeralClip && (ephemeralClip.active || ephemeralClip.clearFailedReason) && (
+          <div
+            data-no-print="true"
+            data-testid="ephemeral-clipboard-banner"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-500/[0.08] px-4 sm:px-6 py-2 text-xs text-amber-800 dark:text-amber-200"
+          >
+            <div className="flex items-center gap-2">
+              <Timer className="h-3.5 w-3.5 shrink-0" />
+              {ephemeralClip.active ? (
+                <span>
+                  <strong>{ephemeralClip.label}</strong> sicher kopiert — Zwischenablage wird in{' '}
+                  <strong className="tabular-nums">{ephemeralClip.remainingSeconds} s</strong>{' '}
+                  geleert (erfordert aktiven Tab; löscht keine OS-Zwischenablage-Historie).
+                </span>
+              ) : (
+                <span>{ephemeralClip.clearFailedReason}</span>
+              )}
+            </div>
+            {ephemeralClip.active && (
+              <button
+                type="button"
+                onClick={() => void sharedEphemeralClipboard.clearNow()}
+                className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-500"
+              >
+                Jetzt leeren
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Scrollable Digital Paper Document Body */}
         <div
@@ -1846,6 +1709,40 @@ export function BlockEditor({
                         </div>
                       ) : null;
                     }
+                    if (block.type === 'attachment') {
+                      if (!block.attachmentDataUrl || !isSafeAttachmentDataUrl(block.attachmentDataUrl)) {
+                        return null;
+                      }
+                      const isImg = block.attachmentMime?.startsWith('image/');
+                      return (
+                        <div
+                          key={block.id}
+                          className="rounded-xl border border-zinc-200/80 dark:border-white/10 bg-zinc-50/70 dark:bg-white/[0.03] p-3 space-y-2"
+                        >
+                          {isImg && (
+                            <img
+                              src={block.attachmentDataUrl}
+                              alt={block.attachmentName || 'Anhang'}
+                              referrerPolicy="no-referrer"
+                              className="max-h-96 w-full rounded-lg object-contain"
+                            />
+                          )}
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="truncate font-medium text-zinc-800 dark:text-zinc-100">
+                              {block.attachmentName || 'Anhang'}
+                            </span>
+                            <a
+                              href={block.attachmentDataUrl}
+                              download={block.attachmentName || 'anhang'}
+                              className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-white/15 px-2.5 py-1 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-white/10"
+                            >
+                              <Download className="h-3 w-3" />
+                              Herunterladen
+                            </a>
+                          </div>
+                        </div>
+                      );
+                    }
                     if (!block.content.trim()) {
                       return <div key={block.id} className="h-2" />;
                     }
@@ -2293,17 +2190,30 @@ export function BlockEditor({
                             aria-label="Programmiersprache"
                             className="w-28 bg-transparent font-mono text-sky-300 focus:outline-none"
                           />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              navigator.clipboard?.writeText(block.content).catch(() => {});
-                              pushToast('Code kopiert', 'In die Zwischenablage kopiert.', 'success');
-                            }}
-                            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 hover:bg-white/10 text-slate-300 transition-colors"
-                          >
-                            <Copy className="h-3 w-3" />
-                            Kopieren
-                          </button>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopyEphemeral(block.content, 'Code-Block')
+                              }
+                              title="Kopiert und leert Zwischenablage nach 30 Sekunden"
+                              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 hover:bg-amber-500/20 text-amber-300 transition-colors"
+                            >
+                              <Timer className="h-3 w-3" />
+                              30 s
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(block.content).catch(() => {});
+                                pushToast('Code kopiert', 'In die Zwischenablage kopiert.', 'success');
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 hover:bg-white/10 text-slate-300 transition-colors"
+                            >
+                              <Copy className="h-3 w-3" />
+                              Kopieren
+                            </button>
+                          </div>
                         </div>
                         <textarea
                           ref={(el) => {
@@ -2423,6 +2333,15 @@ export function BlockEditor({
                       />
                     )}
 
+                    {/* Encrypted Local Attachment Block (Phase 5) */}
+                    {block.type === 'attachment' && (
+                      <AttachmentBlock
+                        block={block}
+                        encryptionEnabled={security.encryptionEnabled}
+                        onChange={(patch) => updateBlock(block.id, patch)}
+                      />
+                    )}
+
                     {/* Slash Command Popover */}
                     <AnimatePresence>
                       {showSlash && filteredSlashItems.length > 0 && (
@@ -2535,6 +2454,20 @@ export function BlockEditor({
                   </button>
                   <button
                     type="button"
+                    data-testid="quick-add-attachment"
+                    onClick={() =>
+                      insertBlockAfter(
+                        activeBlockId ?? note.blocks[note.blocks.length - 1]?.id ?? null,
+                        'attachment'
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+                  >
+                    <Paperclip className="h-3.5 w-3.5" />
+                    Anhang
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setInsertMenuOpen((v) => !v)}
                     aria-expanded={insertMenuOpen}
                     className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
@@ -2566,6 +2499,7 @@ export function BlockEditor({
                           [
                             { type: 'todo', label: 'Checkliste', icon: <CheckSquare className="h-3.5 w-3.5" /> },
                             { type: 'h2', label: 'Überschrift', icon: <Heading2 className="h-3.5 w-3.5" /> },
+                            { type: 'attachment', label: 'Anhang', icon: <Paperclip className="h-3.5 w-3.5" /> },
                             { type: 'columns', label: '2 Spalten', icon: <Columns2 className="h-3.5 w-3.5" /> },
                             { type: 'table', label: 'Tabelle', icon: <Table2 className="h-3.5 w-3.5" /> },
                             { type: 'callout', label: 'Hinweis', icon: <Info className="h-3.5 w-3.5" /> },
@@ -2598,187 +2532,27 @@ export function BlockEditor({
             </div>
             )}
 
-            {/* Outgoing Clickable Wikilinks */}
-            {outgoingLinks.length > 0 && (
-              <div className="mt-4 border-t border-slate-200/70 dark:border-white/[0.08] pt-4">
-                <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
-                  <Link2 className="h-3.5 w-3.5" />
-                  Verlinkte Notizen in diesem Dokument
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {outgoingLinks.map((title) => {
-                    const target = notes.find(
-                      (n) => !n.deleted && n.title.toLowerCase() === title.toLowerCase()
-                    );
-                    return (
-                      <button
-                        key={title}
-                        type="button"
-                        onClick={() => {
-                          const resolved = target ?? findOrCreateNoteByTitle(title);
-                          openNoteInEditor(resolved.id);
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/25 bg-sky-500/[0.08] px-2.5 py-1 text-xs font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-500/15 transition-colors"
-                      >
-                        <Link2 className="h-3 w-3" />
-                        {title}
-                        {!target && <span className="text-[10px] opacity-70">(erstellen)</span>}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* 100% Local Semantic Discovery: Related Notes & Smart Tag Suggestions */}
-            {(relatedMatches.length > 0 || smartTagSuggestions.length > 0) && (
-              <div
-                data-no-print="true"
-                className="mt-6 border-t border-slate-200/70 dark:border-white/[0.08] pt-4 space-y-3"
-              >
-                {relatedMatches.length > 0 && (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                      <span className="inline-flex items-center gap-1.5">
-                        <Lightbulb className="h-3.5 w-3.5 text-amber-500" />
-                        Verwandte Gedanken (lokal erkannt)
-                      </span>
-                      <span className="text-[11px] text-zinc-400 tabular-nums">
-                        {relatedMatches.length}
-                      </span>
-                    </div>
-                    <div className="space-y-1.5">
-                      {relatedMatches.map((match) => (
-                        <div
-                          key={match.note.id}
-                          className="flex items-center justify-between gap-2 rounded-xl border border-[var(--aether-border)] bg-[var(--aether-surface)]/70 px-3 py-2 text-xs"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => openNoteInEditor(match.note.id)}
-                            className="min-w-0 flex-1 text-left group"
-                          >
-                            <div className="truncate font-medium text-zinc-800 dark:text-zinc-100 group-hover:text-[var(--aether-accent)] transition-colors">
-                              {match.note.title}
-                            </div>
-                            {match.sharedTopics.length > 0 && (
-                              <div className="mt-0.5 truncate text-[11px] text-zinc-400">
-                                Gemeinsam: {match.sharedTopics.join(' · ')}
-                              </div>
-                            )}
-                          </button>
-
-                          {!match.alreadyLinked && !readMode && (
-                            <button
-                              type="button"
-                              onClick={() => appendWikilinkToNote(match.note.title)}
-                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--aether-border)] bg-[var(--aether-bg)]/60 px-2.5 py-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:border-[var(--aether-accent)]/50 hover:text-[var(--aether-accent)] transition-colors"
-                            >
-                              <Link2 className="h-3 w-3" />
-                              Verknüpfen
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {smartTagSuggestions.length > 0 && !readMode && (
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                    <span className="text-zinc-400">Passende Tags:</span>
-                    {smartTagSuggestions.map((tag) => (
-                      <button
-                        key={tag}
-                        type="button"
-                        onClick={() => {
-                          if (!note.tags.includes(tag)) {
-                            updateNote(note.id, { tags: [...note.tags, tag] });
-                            pushToast('Tag ergänzt', `#${tag} hinzugefügt.`, 'info');
-                          }
-                        }}
-                        className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--aether-border)] px-2 py-0.5 font-medium text-zinc-600 dark:text-zinc-300 hover:border-[var(--aether-accent)]/50 hover:text-[var(--aether-accent)] transition-colors"
-                      >
-                        <Plus className="h-2.5 w-2.5" />
-                        #{tag}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Collapsible Backlinks & Unlinked Mentions */}
-            <div className="mt-6 border-t border-slate-200/70 dark:border-white/[0.08] pt-4 pb-6">
-              <button
-                type="button"
-                onClick={() => setBacklinksOpen((v) => !v)}
-                aria-expanded={backlinksOpen}
-                className="flex w-full items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300"
-              >
-                <span>
-                  Backlinks ({backlinks.length}) · Unverlinkte Erwähnungen ({unlinkedMentions.length})
-                </span>
-                {backlinksOpen ? (
-                  <ChevronDown className="h-4 w-4 text-slate-400" />
-                ) : (
-                  <ChevronRight className="h-4 w-4 text-slate-400" />
-                )}
-              </button>
-
-              <AnimatePresence initial={false}>
-                {backlinksOpen && (
-                  <motion.div
-                    initial={{ height: 0, opacity: 0 }}
-                    animate={{ height: 'auto', opacity: 1 }}
-                    exit={{ height: 0, opacity: 0 }}
-                    transition={SPRING_SNAPPY}
-                    className="overflow-hidden"
-                  >
-                    <div className="mt-3 space-y-2">
-                      {backlinks.length === 0 ? (
-                        <p className="text-xs text-slate-400">
-                          Noch keine eingehenden [[Wikilinks]] auf diese Notiz.
-                        </p>
-                      ) : (
-                        backlinks.map((src) => (
-                          <button
-                            key={src.id}
-                            type="button"
-                            onClick={() => openNoteInEditor(src.id)}
-                            className="flex w-full items-center justify-between rounded-xl border border-slate-200/70 dark:border-white/[0.08] bg-slate-50/70 dark:bg-white/[0.02] px-3 py-2 text-left text-xs hover:border-sky-500/40 transition-colors"
-                          >
-                            <span className="font-medium text-slate-800 dark:text-slate-100">
-                              {src.title}
-                            </span>
-                            <span className="text-slate-400">{src.objectType}</span>
-                          </button>
-                        ))
-                      )}
-
-                      {unlinkedMentions.length > 0 && (
-                        <div className="pt-2">
-                          <div className="mb-1.5 text-[11px] font-medium text-slate-400">
-                            Unverlinkte Erwähnungen
-                          </div>
-                          {unlinkedMentions.map((m) => (
-                            <button
-                              key={m.id}
-                              type="button"
-                              onClick={() => openNoteInEditor(m.id)}
-                              className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.05]"
-                            >
-                              <span>{m.title}</span>
-                              <span className="text-sky-500">Öffnen</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
+            <NoteDiscoveryFooter
+              note={note}
+              notes={notes}
+              outgoingLinks={outgoingLinks}
+              relatedMatches={relatedMatches}
+              smartTagSuggestions={smartTagSuggestions}
+              backlinks={backlinks}
+              unlinkedMentions={unlinkedMentions}
+              backlinksOpen={backlinksOpen}
+              readMode={readMode}
+              onToggleBacklinks={() => setBacklinksOpen((v) => !v)}
+              onOpenNote={openNoteInEditor}
+              onFindOrCreateNoteByTitle={findOrCreateNoteByTitle}
+              onAppendWikilink={appendWikilinkToNote}
+              onAddTag={(tag) => {
+                if (!note.tags.includes(tag)) {
+                  updateNote(note.id, { tags: [...note.tags, tag] });
+                  pushToast('Tag ergänzt', `#${tag} hinzugefügt.`, 'info');
+                }
+              }}
+            />
           </div>
         </div>
 
@@ -2832,52 +2606,12 @@ export function BlockEditor({
       </div>
 
       {/* Collapsible Document Outline / Gliederung */}
-      <AnimatePresence>
-        {outlineOpen && (
-          <motion.aside
-            initial={{ opacity: 0, width: 0 }}
-            animate={{ opacity: 1, width: 224 }}
-            exit={{ opacity: 0, width: 0 }}
-            transition={SPRING_FLUID}
-            className="hidden lg:block shrink-0 overflow-hidden"
-          >
-            <GlassSurface className="h-full rounded-2xl p-4">
-              <div className="mb-3 flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200">
-                <span>Gliederung</span>
-                <button
-                  type="button"
-                  onClick={() => setOutlineOpen(false)}
-                  aria-label="Gliederung schließen"
-                  className="text-slate-400 hover:text-slate-700 dark:hover:text-white"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              {headings.length === 0 ? (
-                <p className="text-xs text-slate-400">
-                  Füge Überschriften (#, ##, ###) hinzu, um eine Gliederung zu sehen.
-                </p>
-              ) : (
-                <ul className="space-y-1.5 text-xs">
-                  {headings.map((h) => (
-                    <li key={h.id}>
-                      <button
-                        type="button"
-                        onClick={() => focusBlock(h.id)}
-                        className={`block w-full truncate text-left text-slate-600 dark:text-slate-300 hover:text-sky-500 transition-colors ${
-                          h.type === 'h2' ? 'pl-2.5' : h.type === 'h3' ? 'pl-5 text-[11px]' : 'font-medium'
-                        }`}
-                      >
-                        {h.content || 'Unbenannte Überschrift'}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </GlassSurface>
-          </motion.aside>
-        )}
-      </AnimatePresence>
+      <NoteOutlineSidebar
+        open={outlineOpen}
+        headings={headings}
+        onClose={() => setOutlineOpen(false)}
+        onFocusBlock={focusBlock}
+      />
     </div>
   );
 }

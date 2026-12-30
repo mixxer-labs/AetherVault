@@ -14,10 +14,18 @@ import {
 import { useVault } from '../context/VaultContext';
 import { noteToMarkdown, parseMarkdownNote } from '../services/markdownCodec';
 import {
+  exportVaultAsMarkdownZip,
+  importNotesFromZipArchive,
+  parseExternalMarkdownNote,
+  parseGoogleKeepJsonToNotes,
+  parseNotionCsvToNotes,
+} from '../services/vaultPortability';
+import {
   calendarEventToNoteDraft,
   parseIcsEvents,
   type ParsedCalendarEvent,
 } from '../utils/icsParser';
+import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 import { SPRING_FLUID } from '../utils/motion';
 import { GlassSurface } from './GlassSurface';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -62,10 +70,13 @@ export function LocalIntegrationsHubModal({ open, onClose }: LocalIntegrationsHu
     openNoteInEditor,
     exportMarkdownArchive,
     importMarkdownArchive,
+    importExternalNotes,
     exportCurrentSnapshot,
+    markBackupCompleted,
     pushToast,
   } = useVault();
 
+  const dialogRef = useModalFocusTrap(open, onClose);
   const [tab, setTab] = useState<HubTab>('folder-sync');
   const [dirHandle, setDirHandle] = useState<DirectoryHandleLike | null>(null);
   const [syncBusy, setSyncBusy] = useState(false);
@@ -228,12 +239,49 @@ export function LocalIntegrationsHubModal({ open, onClose }: LocalIntegrationsHu
     }
   };
 
+  const handleExportMarkdownZip = () => {
+    const zipBytes = exportVaultAsMarkdownZip(notes, folders);
+    const ab = new ArrayBuffer(zipBytes.byteLength);
+    new Uint8Array(ab).set(zipBytes);
+    const blob = new Blob([ab], { type: 'application/zip' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `aether-vault-markdown-${new Date().toISOString().slice(0, 10)}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    markBackupCompleted();
+    pushToast(
+      'Markdown-ZIP exportiert',
+      `${activeNotes.length} Notizen inkl. Ordnerstruktur, Frontmatter & Anhängen gesichert.`,
+      'success'
+    );
+  };
+
   const handleUniversalFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     let importedCount = 0;
+    const defaultFolderId = folders[0]?.id ?? 'folder-alltag';
+    const detectedSources = new Set<string>();
 
     for (const file of Array.from(files)) {
       const lower = file.name.toLowerCase();
+
+      if (lower.endsWith('.zip')) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const res = importNotesFromZipArchive(bytes, defaultFolderId, 'auto');
+        if (res.notes.length > 0) {
+          importedCount += importExternalNotes(res.notes, res.sourceDetected);
+          detectedSources.add(res.sourceDetected);
+        }
+        if (res.warnings.length > 0) {
+          pushToast('Import-Hinweis', res.warnings[0], 'warning');
+        }
+        continue;
+      }
+
       const text = await file.text();
 
       if (lower.endsWith('.ics')) {
@@ -252,9 +300,38 @@ export function LocalIntegrationsHubModal({ open, onClose }: LocalIntegrationsHu
           });
           importedCount += 1;
         }
+        detectedSources.add('Kalender (.ics)');
+      } else if (lower.endsWith('.csv')) {
+        const notionNotes = parseNotionCsvToNotes(text, defaultFolderId);
+        if (notionNotes.length > 0) {
+          importedCount += importExternalNotes(notionNotes, 'Notion (CSV)');
+          detectedSources.add('Notion (CSV)');
+        }
+      } else if (lower.endsWith('.json')) {
+        const keepNotes = parseGoogleKeepJsonToNotes(
+          text,
+          defaultFolderId,
+          file.name.replace(/\.json$/i, '')
+        );
+        if (keepNotes.length > 0) {
+          importedCount += importExternalNotes(keepNotes, 'Google Keep');
+          detectedSources.add('Google Keep');
+        }
       } else if (lower.endsWith('.md') || lower.endsWith('.markdown')) {
-        const res = importMarkdownArchive(text);
-        importedCount += Math.max(1, res);
+        if (text.includes('============================================================')) {
+          const res = importMarkdownArchive(text);
+          importedCount += res;
+        } else {
+          const isNotion = /[\s_-][0-9a-f]{32}\.md$/i.test(file.name);
+          const parsed = parseExternalMarkdownNote(
+            text,
+            file.name,
+            defaultFolderId,
+            isNotion ? 'notion' : 'obsidian'
+          );
+          importedCount += importExternalNotes([parsed], isNotion ? 'Notion' : 'Obsidian / Markdown');
+        }
+        detectedSources.add('Obsidian / Notion');
       } else if (lower.endsWith('.txt')) {
         const lines = text
           .split(/\r?\n/)
@@ -272,11 +349,11 @@ export function LocalIntegrationsHubModal({ open, onClose }: LocalIntegrationsHu
       }
     }
 
-    if (importedCount > 0) {
+    if (importedCount === 0) {
       pushToast(
-        'Dateien importiert',
-        `${importedCount} ${importedCount === 1 ? 'Eintrag' : 'Einträge'} lokal in deinen Tresor übernommen.`,
-        'success'
+        'Keine unterstützten Einträge erkannt',
+        'Unterstützt werden Obsidian (.md/.zip), Notion (.md/.csv/.zip), Google Keep (.json/.zip), Text (.txt) und Kalender (.ics).',
+        'warning'
       );
     }
   };
@@ -294,11 +371,16 @@ export function LocalIntegrationsHubModal({ open, onClose }: LocalIntegrationsHu
           />
 
           <motion.div
+            ref={dialogRef}
             initial={{ opacity: 0, y: 24, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 20, scale: 0.98 }}
             transition={SPRING_FLUID}
-            className="relative z-10 w-full md:max-w-2xl"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Ordner-Sync, Kalender und Import"
+            tabIndex={-1}
+            className="relative z-10 w-full md:max-w-2xl focus:outline-none"
           >
             <GlassSurface
               strong
@@ -427,7 +509,23 @@ export function LocalIntegrationsHubModal({ open, onClose }: LocalIntegrationsHu
                   </div>
 
                   {/* Universal Portable Snapshots */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <button
+                      type="button"
+                      onClick={handleExportMarkdownZip}
+                      className="flex items-start gap-3 rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)] p-3.5 text-left hover:border-[var(--aether-accent)]/50 transition-colors"
+                    >
+                      <Download className="mt-0.5 h-4 w-4 shrink-0 text-[var(--aether-accent)]" />
+                      <div>
+                        <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                          Markdown-ZIP (.zip)
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                          Verlustarmer Export inkl. Ordnern, Frontmatter &amp; Anhängen
+                        </div>
+                      </div>
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => {
@@ -441,13 +539,13 @@ export function LocalIntegrationsHubModal({ open, onClose }: LocalIntegrationsHu
                       }}
                       className="flex items-start gap-3 rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)] p-3.5 text-left hover:border-zinc-300 dark:hover:border-white/20 transition-colors"
                     >
-                      <Download className="mt-0.5 h-4 w-4 shrink-0 text-[var(--aether-accent)]" />
+                      <Download className="mt-0.5 h-4 w-4 shrink-0 text-zinc-500" />
                       <div>
                         <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                          Markdown-Gesamtexport (.md)
+                          Einzeldatei (.md)
                         </div>
                         <div className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-                          Klartext-Format für Obsidian, Notion &amp; Langzeit-Archiv
+                          Kompaktes Klartext-Archiv
                         </div>
                       </div>
                     </button>
@@ -455,23 +553,30 @@ export function LocalIntegrationsHubModal({ open, onClose }: LocalIntegrationsHu
                     <button
                       type="button"
                       onClick={() => {
-                        const json = JSON.stringify(exportCurrentSnapshot(), null, 2);
+                        const snapshot = exportCurrentSnapshot();
+                        const sanitizedExport = {
+                          ...snapshot,
+                          mcpPolicy: snapshot.mcpPolicy
+                            ? { ...snapshot.mcpPolicy, bearerToken: '' }
+                            : undefined,
+                        };
+                        const json = JSON.stringify(sanitizedExport, null, 2);
                         downloadBlob(
                           json,
                           `aether-vault-backup-${new Date().toISOString().slice(0, 10)}.json`,
                           'application/json'
                         );
-                        pushToast('Tresor-Sicherung geladen', 'Vollständiges Backup gespeichert.', 'success');
+                        pushToast('Tresor-Sicherung geladen', 'Vollständiges Backup (ohne Sitzungs-Tokens) gespeichert.', 'success');
                       }}
                       className="flex items-start gap-3 rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)] p-3.5 text-left hover:border-zinc-300 dark:hover:border-white/20 transition-colors"
                     >
                       <HardDrive className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
                       <div>
                         <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                          Tresor-Backup sichern (.json)
+                          Tresor-Backup (.json)
                         </div>
                         <div className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-                          Komplett-Sicherung inkl. Ordner, Canvas &amp; Historie
+                          Inkl. Ordner, Canvas &amp; Historie
                         </div>
                       </div>
                     </button>
@@ -608,16 +713,16 @@ export function LocalIntegrationsHubModal({ open, onClose }: LocalIntegrationsHu
                   >
                     <FileUp className="mx-auto h-7 w-7 text-[var(--aether-accent)]" />
                     <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                      Dateien hier ablegen oder auswählen
+                      Obsidian, Notion &amp; Google Keep importieren
                     </div>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                      Unterstützt Markdown (.md aus Obsidian/Notion/Bear), Text (.txt) und Kalender (.ics).
+                      Unterstützt Obsidian (.md / .zip), Notion (Markdown, CSV-Datenbanken &amp; .zip), Google Keep (Takeout .json / .zip), Text (.txt) und Kalender (.ics) – 100 % lokal.
                     </p>
                     <input
                       ref={fileInputRef}
                       type="file"
                       multiple
-                      accept=".md,.markdown,.txt,.ics"
+                      accept=".md,.markdown,.csv,.json,.zip,.txt,.ics"
                       className="hidden"
                       onChange={(e) => void handleUniversalFiles(e.target.files)}
                     />
@@ -627,7 +732,7 @@ export function LocalIntegrationsHubModal({ open, onClose }: LocalIntegrationsHu
                       className="mt-1 inline-flex items-center gap-1.5 rounded-xl bg-[var(--aether-accent)] px-4 py-2 text-xs font-semibold text-[var(--aether-accent-contrast)] hover:opacity-90"
                     >
                       <Upload className="h-3.5 w-3.5" />
-                      Dateien auswählen
+                      Dateien oder ZIP auswählen
                     </button>
                   </div>
 

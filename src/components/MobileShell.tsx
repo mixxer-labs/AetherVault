@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowLeft,
@@ -41,12 +41,15 @@ import {
 import type { CardTint, NoteBlock, SmartArea, VaultNote } from '../types';
 import { useVault } from '../context/VaultContext';
 import { useFocusTimer } from '../context/FocusTimerContext';
+import {
+  formatRelativeTimeLocalized,
+  getIntlLocale,
+  getTimeOfDayGreetingLocalized,
+} from '../i18n';
 import { getTodayIso } from '../data/seedVault';
 import { computeNoteMetrics, NOTE_TEMPLATES } from '../utils/noteStats';
 import {
   computeDailyProgress,
-  formatRelativeTimeDe,
-  getTimeOfDayGreetingDe,
   getTintVisualTokens,
   stripWikilinkBrackets,
 } from '../utils/consumerFormat';
@@ -56,13 +59,25 @@ import { formatNoteForShare } from '../utils/playStoreLaunch';
 import { SPRING_BOUNCY, SPRING_FLUID, SPRING_SNAPPY } from '../utils/motion';
 import { computePillScrubState } from '../utils/pillScrub';
 import { resolveScrollNavVisibility } from '../utils/scrollNav';
+import { computeVirtualRange } from '../utils/virtualWindow';
 import { AetherLogo } from './AetherLogo';
 import { BlockEditor } from './BlockEditor';
-import { DatabaseView } from './DatabaseView';
-import { GraphView } from './GraphView';
-import { CanvasView } from './CanvasView';
 import { ProgressRing } from './ProgressRing';
-import { PWAInstallButton } from './PWAInstallButton';
+import { MobileNoteActionSheet } from './mobile/MobileNoteActionSheet';
+import { MobileMoreSheet } from './mobile/MobileMoreSheet';
+
+const MOBILE_NOTE_ROW_HEIGHT = 104;
+const MOBILE_VIRTUAL_THRESHOLD = 30;
+
+const DatabaseView = lazy(() =>
+  import('./DatabaseView').then((m) => ({ default: m.DatabaseView }))
+);
+const GraphView = lazy(() =>
+  import('./GraphView').then((m) => ({ default: m.GraphView }))
+);
+const CanvasView = lazy(() =>
+  import('./CanvasView').then((m) => ({ default: m.CanvasView }))
+);
 
 type MobileTab = 'notes' | 'today' | 'search' | 'folders';
 type MobileExtraView = 'database' | 'graph' | 'canvas' | null;
@@ -127,6 +142,10 @@ export function MobileShell({
     setSecurityModalOpen,
     setP2pModalOpen,
     pushToast,
+    locale,
+    t,
+    backupReminderDue,
+    dismissBackupReminder,
   } = useVault();
 
   const [activeTab, setActiveTab] = useState<MobileTab>('notes');
@@ -137,6 +156,7 @@ export function MobileShell({
   const [actionNoteId, setActionNoteId] = useState<string | null>(null);
   const [navVisible, setNavVisible] = useState(true);
   const [scrolledHeader, setScrolledHeader] = useState(false);
+  const [mobileScrollY, setMobileScrollY] = useState(0);
 
   // Android Launch Shortcut / Share Target handoff
   useEffect(() => {
@@ -343,6 +363,7 @@ export function MobileShell({
 
   const handleScrollPosition = (currentY: number) => {
     setScrolledHeader(currentY > 36);
+    setMobileScrollY(currentY);
     const prevY = lastScrollYRef.current;
     const nextVisible = resolveScrollNavVisibility({
       prevVisible: navVisibleRef.current,
@@ -380,7 +401,7 @@ export function MobileShell({
   const [selectedMobileDate, setSelectedMobileDate] = useState(todayIso);
   const [quickTaskText, setQuickTaskText] = useState('');
 
-  const greeting = getTimeOfDayGreetingDe(new Date().getHours());
+  const greeting = getTimeOfDayGreetingLocalized(locale, new Date().getHours());
   const dailyProgress = useMemo(() => computeDailyProgress(notes), [notes]);
   const serendipitySpotlight = useMemo(() => computeSerendipitySpotlight(notes), [notes]);
   const {
@@ -408,6 +429,7 @@ export function MobileShell({
       if (n.reminderAt) activeDates.add(n.reminderAt.slice(0, 10));
     }
 
+    const intlLocale = getIntlLocale(locale);
     return Array.from({ length: 7 }, (_, i) => {
       const d = new Date(monday);
       d.setDate(monday.getDate() + i);
@@ -416,13 +438,13 @@ export function MobileShell({
       ).padStart(2, '0')}`;
       return {
         iso,
-        shortDay: d.toLocaleDateString('de-DE', { weekday: 'short' }).slice(0, 2),
+        shortDay: d.toLocaleDateString(intlLocale, { weekday: 'short' }).slice(0, 2),
         dayNum: d.getDate(),
         isToday: iso === todayIso,
         hasActivity: activeDates.has(iso),
       };
     });
-  }, [todayIso, notes]);
+  }, [todayIso, notes, locale]);
 
   const handleQuickAddTodayTask = (e: React.FormEvent) => {
     e.preventDefault();
@@ -533,14 +555,14 @@ export function MobileShell({
   );
 
   const activeFilterLabel = useMemo(() => {
-    if (smartArea === 'trash') return 'Papierkorb';
-    if (selectedFolderId) return folderNameById[selectedFolderId] ?? 'Ordner';
+    if (smartArea === 'trash') return t('nav.trash');
+    if (selectedFolderId) return folderNameById[selectedFolderId] ?? t('nav.folders');
     if (selectedTag) return `#${selectedTag}`;
-    if (smartArea === 'pinned') return 'Angepinnt';
-    if (smartArea === 'tasks') return 'Aufgaben';
-    if (smartArea === 'ai-blinded') return 'Privat';
+    if (smartArea === 'pinned') return t('nav.pinned');
+    if (smartArea === 'tasks') return t('nav.tasks');
+    if (smartArea === 'ai-blinded') return t('nav.private');
     return null;
-  }, [selectedFolderId, folderNameById, selectedTag, smartArea]);
+  }, [selectedFolderId, folderNameById, selectedTag, smartArea, t]);
 
   const clearFilters = () => {
     setSmartArea('all');
@@ -558,21 +580,50 @@ export function MobileShell({
     [filteredNotes]
   );
 
+  const mobileViewportH =
+    typeof window !== 'undefined' ? Math.max(560, window.innerHeight) : 760;
+
+  const mobileRegularVirtual = useMemo(
+    () =>
+      computeVirtualRange({
+        itemCount: regularNotes.length,
+        itemHeight: MOBILE_NOTE_ROW_HEIGHT,
+        gap: 0,
+        viewportHeight: mobileViewportH,
+        scrollTop: Math.max(0, mobileScrollY - 220),
+        overscan: 6,
+      }),
+    [regularNotes.length, mobileViewportH, mobileScrollY]
+  );
+
+  const mobileSearchVirtual = useMemo(
+    () =>
+      computeVirtualRange({
+        itemCount: filteredNotes.length,
+        itemHeight: MOBILE_NOTE_ROW_HEIGHT,
+        gap: 0,
+        viewportHeight: mobileViewportH,
+        scrollTop: Math.max(0, mobileScrollY - 180),
+        overscan: 6,
+      }),
+    [filteredNotes.length, mobileViewportH, mobileScrollY]
+  );
+
   const compactHeaderTitle = editingNote
     ? ''
     : extraView === 'database'
-      ? 'Datenbank'
+      ? t('nav.database')
       : extraView === 'graph'
-        ? 'Wissensgraph'
+        ? t('nav.graph')
         : extraView === 'canvas'
-          ? 'Canvas'
+          ? t('nav.canvas')
           : activeTab === 'today'
-            ? 'Heute'
+            ? t('nav.today')
             : activeTab === 'search'
-              ? 'Suche'
+              ? t('nav.search')
               : activeTab === 'folders'
-                ? 'Ordner'
-                : activeFilterLabel ?? 'Notizen';
+                ? t('nav.folders')
+                : activeFilterLabel ?? t('nav.notes');
 
   const renderPinnedCard = (note: VaultNote) => {
     const snippet =
@@ -615,15 +666,15 @@ export function MobileShell({
           </p>
         </button>
 
-        <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--aether-hairline)] pt-2 text-[11px] text-zinc-400 tabular-nums">
-          <span className="truncate">{formatRelativeTimeDe(note.updatedAt)}</span>
+        <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--aether-hairline)] pt-2 text-[11px] text-zinc-600 dark:text-zinc-400 tabular-nums">
+          <span className="truncate">{formatRelativeTimeLocalized(note.updatedAt, locale)}</span>
           {metrics.todoTotal > 0 ? (
             <span className="inline-flex shrink-0 items-center gap-1 text-zinc-500 dark:text-zinc-300 font-medium">
               <CheckSquare className="h-3 w-3 text-[var(--aether-accent)]" />
               {metrics.todoCompleted}/{metrics.todoTotal}
             </span>
           ) : (
-            <span className="truncate">{folderNameById[note.folderId] ?? 'Alltag'}</span>
+            <span className="truncate">{folderNameById[note.folderId] ?? t('folder.defaultName')}</span>
           )}
         </div>
       </div>
@@ -638,7 +689,7 @@ export function MobileShell({
           .map((b) => b.content)
           .join(' ')
       ).slice(0, 110) || 'Leere Notiz';
-    const timeLabel = formatRelativeTimeDe(note.updatedAt);
+    const timeLabel = formatRelativeTimeLocalized(note.updatedAt, locale);
     const metrics = computeNoteMetrics(note.blocks);
     const tintTokens = getTintVisualTokens(note.tint);
 
@@ -695,7 +746,7 @@ export function MobileShell({
                   <span aria-hidden="true">·</span>
                   <span className="inline-flex shrink-0 items-center gap-0.5 text-amber-600 dark:text-amber-400">
                     <Bell className="h-3 w-3" />
-                    {new Date(note.reminderAt).toLocaleTimeString('de-DE', {
+                    {new Date(note.reminderAt).toLocaleTimeString(getIntlLocale(locale), {
                       hour: '2-digit',
                       minute: '2-digit',
                     })}
@@ -744,7 +795,7 @@ export function MobileShell({
               className="inline-flex min-h-[44px] items-center gap-1 rounded-xl px-2 text-sm font-semibold text-[var(--aether-accent)] active:opacity-70"
             >
               <ArrowLeft className="h-4 w-4" />
-              Zurück
+              {t('common.back')}
             </button>
           ) : (
             <div className="flex items-center gap-2 pl-1">
@@ -809,7 +860,7 @@ export function MobileShell({
       </header>
 
       {/* Mobile Main Content Area */}
-      <main className={`flex-1 ${editingNote ? 'pb-0' : 'pb-28'}`}>
+      <main id="main-content" tabIndex={-1} className={`flex-1 focus:outline-none ${editingNote ? 'pb-0' : 'pb-28'}`}>
         {/* LEVEL 2: Seamless Edge-to-Edge Mobile Editor */}
         {editingNote ? (
           <div className="h-[calc(100dvh-3rem)]">
@@ -817,15 +868,21 @@ export function MobileShell({
           </div>
         ) : extraView === 'database' ? (
           <div className="p-3">
-            <DatabaseView />
+            <Suspense fallback={<div className="py-12 text-center text-xs text-zinc-400">Datenbank wird geladen…</div>}>
+              <DatabaseView />
+            </Suspense>
           </div>
         ) : extraView === 'graph' ? (
           <div className="p-3">
-            <GraphView />
+            <Suspense fallback={<div className="py-12 text-center text-xs text-zinc-400">Wissensgraph wird geladen…</div>}>
+              <GraphView />
+            </Suspense>
           </div>
         ) : extraView === 'canvas' ? (
           <div className="p-3">
-            <CanvasView />
+            <Suspense fallback={<div className="py-12 text-center text-xs text-zinc-400">Canvas wird geladen…</div>}>
+              <CanvasView />
+            </Suspense>
           </div>
         ) : (
           <motion.div
@@ -837,11 +894,37 @@ export function MobileShell({
             {/* TAB 1: NOTIZEN (Large Title + Pinned Carousel + Rich Tap Rows) */}
             {activeTab === 'notes' && (
               <div className="space-y-5 pt-1">
+                {backupReminderDue && (
+                  <div
+                    role="status"
+                    className="mx-4 rounded-2xl border border-amber-500/25 bg-amber-500/[0.08] px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200 space-y-2"
+                  >
+                    <div className="font-semibold">{t('settings.backupReminderDue')}</div>
+                    <p className="text-[11px] opacity-85">{t('settings.backupReminderDueDesc')}</p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openSettings('data')}
+                        className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white"
+                      >
+                        {t('settings.backupNow')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={dismissBackupReminder}
+                        className="rounded-lg px-2 py-1 text-[11px] font-medium text-amber-800 dark:text-amber-200"
+                      >
+                        {t('common.dismiss')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {/* Expressive Large Title Header */}
                 <div className="flex items-end justify-between gap-2 px-4">
                   <div>
                     <h1 className="text-[28px] font-bold leading-tight tracking-[-0.015em] text-zinc-950 dark:text-zinc-50">
-                      {activeFilterLabel ?? 'Notizen'}
+                      {activeFilterLabel ?? t('nav.notes')}
                     </h1>
                     <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
                       {smartArea === 'trash'
@@ -936,7 +1019,7 @@ export function MobileShell({
                                 {item.title}
                               </div>
                               <div className="mt-0.5 text-[11px] text-zinc-400 tabular-nums">
-                                Gelöscht {formatRelativeTimeDe(item.deletedAt ?? item.updatedAt)}
+                                {formatRelativeTimeLocalized(item.deletedAt ?? item.updatedAt, locale)}
                               </div>
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
@@ -993,7 +1076,7 @@ export function MobileShell({
                       </section>
                     )}
 
-                    {/* Regular Notes Group */}
+                    {/* Regular Notes Group (virtualized above 30 notes for 5,000+ smoothness) */}
                     {regularNotes.length > 0 && (
                       <section aria-label="Weitere Notizen" className="px-4 space-y-2">
                         <div className="flex items-center justify-between px-1">
@@ -1004,9 +1087,26 @@ export function MobileShell({
                             {regularNotes.length}
                           </span>
                         </div>
-                        <div className="overflow-hidden rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)] divide-y divide-[var(--aether-hairline)]">
-                          {regularNotes.map(renderNoteRow)}
-                        </div>
+                        {regularNotes.length > MOBILE_VIRTUAL_THRESHOLD ? (
+                          <div
+                            data-testid="mobile-virtual-note-list"
+                            className="relative overflow-hidden rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)]"
+                            style={{ height: `${mobileRegularVirtual.totalHeight}px` }}
+                          >
+                            <div
+                              className="absolute inset-x-0 top-0 divide-y divide-[var(--aether-hairline)]"
+                              style={{ transform: `translateY(${mobileRegularVirtual.offsetTop}px)` }}
+                            >
+                              {regularNotes
+                                .slice(mobileRegularVirtual.startIndex, mobileRegularVirtual.endIndex)
+                                .map(renderNoteRow)}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="overflow-hidden rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)] divide-y divide-[var(--aether-hairline)]">
+                            {regularNotes.map(renderNoteRow)}
+                          </div>
+                        )}
                       </section>
                     )}
                   </>
@@ -1019,7 +1119,7 @@ export function MobileShell({
               <div className="px-4 pt-1 space-y-4">
                 <div>
                   <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                    {new Date(`${selectedMobileDate}T12:00:00`).toLocaleDateString('de-DE', {
+                    {new Date(`${selectedMobileDate}T12:00:00`).toLocaleDateString(getIntlLocale(locale), {
                       weekday: 'long',
                       day: 'numeric',
                       month: 'long',
@@ -1378,6 +1478,20 @@ export function MobileShell({
                     <div className="p-8 text-center text-xs text-zinc-400">
                       Keine Treffer für deine Suche.
                     </div>
+                  ) : filteredNotes.length > MOBILE_VIRTUAL_THRESHOLD ? (
+                    <div
+                      className="relative"
+                      style={{ height: `${mobileSearchVirtual.totalHeight}px` }}
+                    >
+                      <div
+                        className="absolute inset-x-0 top-0 divide-y divide-[var(--aether-hairline)]"
+                        style={{ transform: `translateY(${mobileSearchVirtual.offsetTop}px)` }}
+                      >
+                        {filteredNotes
+                          .slice(mobileSearchVirtual.startIndex, mobileSearchVirtual.endIndex)
+                          .map(renderNoteRow)}
+                      </div>
+                    </div>
                   ) : (
                     filteredNotes.map(renderNoteRow)
                   )}
@@ -1607,10 +1721,10 @@ export function MobileShell({
 
               {(
                 [
-                  { id: 'notes', label: 'Notizen', icon: <FileText className="h-[18px] w-[18px]" /> },
-                  { id: 'today', label: 'Heute', icon: <CalendarDays className="h-[18px] w-[18px]" /> },
-                  { id: 'search', label: 'Suche', icon: <Search className="h-[18px] w-[18px]" /> },
-                  { id: 'folders', label: 'Ordner', icon: <FolderIcon className="h-[18px] w-[18px]" /> },
+                  { id: 'notes', label: t('nav.notes'), icon: <FileText className="h-[18px] w-[18px]" /> },
+                  { id: 'today', label: t('nav.today'), icon: <CalendarDays className="h-[18px] w-[18px]" /> },
+                  { id: 'search', label: t('nav.search'), icon: <Search className="h-[18px] w-[18px]" /> },
+                  { id: 'folders', label: t('nav.folders'), icon: <FolderIcon className="h-[18px] w-[18px]" /> },
                 ] as const
               ).map((item, idx) => {
                 const active = !extraView && activeTab === item.id;
@@ -1665,104 +1779,31 @@ export function MobileShell({
       )}
 
       {/* Mobile Per-Note Quick Action Sheet (1-Thumb Pin, Duplicate, Privacy, Trash) */}
-      <AnimatePresence>
-        {actionNote && (
-          <div
-            className="fixed inset-0 z-50 flex items-end bg-zinc-950/55 backdrop-blur-[2px]"
-            onClick={() => setActionNoteId(null)}
-          >
-            <motion.div
-              initial={{ y: '100%' }}
-              animate={{ y: 0 }}
-              exit={{ y: '100%' }}
-              transition={SPRING_BOUNCY}
-              onClick={(e) => e.stopPropagation()}
-              role="dialog"
-              aria-label={`Aktionen für ${actionNote.title}`}
-              className="w-full rounded-t-3xl border-t border-[var(--aether-border)] bg-[var(--aether-surface)] p-5 pb-8 space-y-4"
-            >
-              <div className="mx-auto h-1.5 w-10 rounded-full bg-zinc-300 dark:bg-zinc-700" />
-              <div className="flex items-center gap-3">
-                <span
-                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-base ${
-                    getTintVisualTokens(actionNote.tint).iconTile
-                  }`}
-                >
-                  {actionNote.icon || <FileText className="h-4 w-4" />}
-                </span>
-                <div className="min-w-0">
-                  <div className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-50">
-                    {actionNote.title}
-                  </div>
-                  <div className="text-xs text-zinc-500">
-                    {folderNameById[actionNote.folderId] ?? 'Alltag'} ·{' '}
-                    {formatRelativeTimeDe(actionNote.updatedAt)}
-                  </div>
-                </div>
-              </div>
-
-              <div className="overflow-hidden rounded-2xl border border-[var(--aether-border)] divide-y divide-[var(--aether-hairline)] text-sm">
-                <button
-                  type="button"
-                  onClick={() => {
-                    updateNote(actionNote.id, { pinned: !actionNote.pinned });
-                    setActionNoteId(null);
-                  }}
-                  className="flex w-full min-h-[52px] items-center gap-3 px-4 py-3 text-left font-medium text-zinc-800 dark:text-zinc-100 active:bg-zinc-100 dark:active:bg-white/[0.05]"
-                >
-                  <Pin className="h-4 w-4 text-amber-500" />
-                  {actionNote.pinned ? 'Von Angepinnt lösen' : 'Oben anpinnen'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = actionNote;
-                    setActionNoteId(null);
-                    void handleShareNote(target);
-                  }}
-                  className="flex w-full min-h-[52px] items-center gap-3 px-4 py-3 text-left font-medium text-zinc-800 dark:text-zinc-100 active:bg-zinc-100 dark:active:bg-white/[0.05]"
-                >
-                  <Share2 className="h-4 w-4 text-[var(--aether-accent)]" />
-                  Notiz teilen
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    duplicateNote(actionNote.id);
-                    setActionNoteId(null);
-                  }}
-                  className="flex w-full min-h-[52px] items-center gap-3 px-4 py-3 text-left font-medium text-zinc-800 dark:text-zinc-100 active:bg-zinc-100 dark:active:bg-white/[0.05]"
-                >
-                  <CopyPlus className="h-4 w-4 text-zinc-400" />
-                  Notiz duplizieren
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    updateNote(actionNote.id, { aiBlinded: !actionNote.aiBlinded });
-                    setActionNoteId(null);
-                  }}
-                  className="flex w-full min-h-[52px] items-center gap-3 px-4 py-3 text-left font-medium text-zinc-800 dark:text-zinc-100 active:bg-zinc-100 dark:active:bg-white/[0.05]"
-                >
-                  <EyeOff className="h-4 w-4 text-rose-500" />
-                  {actionNote.aiBlinded ? 'Privat-Schutz aufheben' : 'Als Privat schützen'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    deleteNote(actionNote.id);
-                    setActionNoteId(null);
-                  }}
-                  className="flex w-full min-h-[52px] items-center gap-3 px-4 py-3 text-left font-medium text-rose-500 active:bg-rose-500/10"
-                >
-                  <Trash2 className="h-4 w-4" />
-                  In den Papierkorb
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      <MobileNoteActionSheet
+        note={actionNote}
+        folderName={actionNote ? folderNameById[actionNote.folderId] ?? 'Alltag' : 'Alltag'}
+        onClose={() => setActionNoteId(null)}
+        onTogglePin={(target) => {
+          updateNote(target.id, { pinned: !target.pinned });
+          setActionNoteId(null);
+        }}
+        onShare={(target) => {
+          setActionNoteId(null);
+          void handleShareNote(target);
+        }}
+        onDuplicate={(target) => {
+          duplicateNote(target.id);
+          setActionNoteId(null);
+        }}
+        onTogglePrivate={(target) => {
+          updateNote(target.id, { aiBlinded: !target.aiBlinded });
+          setActionNoteId(null);
+        }}
+        onDelete={(target) => {
+          deleteNote(target.id);
+          setActionNoteId(null);
+        }}
+      />
 
       {/* Mobile Quick-Capture Bottom Sheet */}
       <AnimatePresence>
@@ -1931,177 +1972,30 @@ export function MobileShell({
       </AnimatePresence>
 
       {/* Mobile Bottom Sheet: Consumer-Friendly Vault, Views & Settings */}
-      <AnimatePresence>
-        {sheetOpen && (
-          <div
-            className="fixed inset-0 z-50 flex items-end bg-zinc-950/55 backdrop-blur-[2px]"
-            onClick={() => setSheetOpen(false)}
-          >
-            <motion.div
-              initial={{ y: '100%' }}
-              animate={{ y: 0 }}
-              exit={{ y: '100%' }}
-              transition={SPRING_BOUNCY}
-              onClick={(e) => e.stopPropagation()}
-              role="dialog"
-              aria-label="Tresor und Werkzeuge"
-              className="w-full max-h-[85dvh] overflow-y-auto rounded-t-3xl border-t border-[var(--aether-border)] bg-[var(--aether-surface)] p-5 pb-8 space-y-5"
-            >
-              <div className="mx-auto h-1.5 w-10 rounded-full bg-zinc-300 dark:bg-zinc-700" />
-
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <AetherLogo size={30} />
-                  <div>
-                    <h2 className="text-[15px] font-bold text-zinc-900 dark:text-zinc-50">
-                      Aether Vault
-                    </h2>
-                    <p className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
-                      100 % lokal auf deinem Gerät
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={toggleTheme}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[var(--aether-border)] bg-[var(--aether-bg)]/60 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200"
-                >
-                  {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-                  {theme === 'dark' ? 'Hell' : 'Dunkel'}
-                </button>
-              </div>
-
-              {/* Studio Views */}
-              <div className="space-y-2">
-                <div className="px-1 text-xs font-semibold text-zinc-500 dark:text-zinc-400">
-                  Studio-Ansichten
-                </div>
-                <div className="grid grid-cols-3 gap-2 text-xs">
-                  {(
-                    [
-                      { id: 'database', label: 'Datenbank', icon: <Table2 className="h-4 w-4 text-sky-500" /> },
-                      { id: 'graph', label: 'Graph', icon: <GitBranch className="h-4 w-4 text-violet-500" /> },
-                      { id: 'canvas', label: 'Canvas', icon: <Waypoints className="h-4 w-4 text-emerald-500" /> },
-                    ] as const
-                  ).map((ext) => (
-                    <button
-                      key={ext.id}
-                      type="button"
-                      onClick={() => {
-                        setSheetOpen(false);
-                        setEditingNoteId(null);
-                        setExtraView(ext.id);
-                      }}
-                      className="flex min-h-[60px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-bg)]/60 font-medium text-zinc-800 dark:text-zinc-100 active:scale-[0.97] transition-transform"
-                    >
-                      {ext.icon}
-                      <span>{ext.label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Consumer-Friendly Settings & Protection Group */}
-              <div className="space-y-2">
-                <div className="px-1 text-xs font-semibold text-zinc-500 dark:text-zinc-400">
-                  Einstellungen &amp; Schutz
-                </div>
-                <div className="overflow-hidden rounded-2xl border border-[var(--aether-border)] divide-y divide-[var(--aether-hairline)] text-sm">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSheetOpen(false);
-                      openSettings('general');
-                    }}
-                    className="flex w-full min-h-[54px] items-center justify-between px-4 py-3 text-left active:bg-zinc-100 dark:active:bg-white/[0.05]"
-                  >
-                    <span className="flex items-center gap-3">
-                      <Settings className="h-4 w-4 text-[var(--aether-accent)]" />
-                      <span>
-                        <span className="block font-medium text-zinc-900 dark:text-zinc-100">
-                          Einstellungen
-                        </span>
-                        <span className="block text-[11px] text-zinc-500">
-                          Farben, Schriftgröße &amp; Export
-                        </span>
-                      </span>
-                    </span>
-                    <ChevronRight className="h-4 w-4 text-zinc-400" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSheetOpen(false);
-                      setSecurityModalOpen(true);
-                    }}
-                    className="flex w-full min-h-[54px] items-center justify-between px-4 py-3 text-left active:bg-zinc-100 dark:active:bg-white/[0.05]"
-                  >
-                    <span className="flex items-center gap-3">
-                      <ShieldCheck className="h-4 w-4 text-emerald-500" />
-                      <span>
-                        <span className="block font-medium text-zinc-900 dark:text-zinc-100">
-                          Privatsphäre &amp; Tresor
-                        </span>
-                        <span className="block text-[11px] text-zinc-500">
-                          Passwort-Sperre &amp; AES-256-Backup
-                        </span>
-                      </span>
-                    </span>
-                    <ChevronRight className="h-4 w-4 text-zinc-400" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSheetOpen(false);
-                      setP2pModalOpen(true);
-                    }}
-                    className="flex w-full min-h-[54px] items-center justify-between px-4 py-3 text-left active:bg-zinc-100 dark:active:bg-white/[0.05]"
-                  >
-                    <span className="flex items-center gap-3">
-                      <Wifi className="h-4 w-4 text-sky-500" />
-                      <span>
-                        <span className="block font-medium text-zinc-900 dark:text-zinc-100">
-                          Geräte verbinden (P2P)
-                        </span>
-                        <span className="block text-[11px] text-zinc-500">
-                          Direkter Abgleich per QR ohne Cloud
-                        </span>
-                      </span>
-                    </span>
-                    <ChevronRight className="h-4 w-4 text-zinc-400" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSheetOpen(false);
-                      onOpenImportHub?.();
-                    }}
-                    className="flex w-full min-h-[54px] items-center justify-between px-4 py-3 text-left active:bg-zinc-100 dark:active:bg-white/[0.05]"
-                  >
-                    <span className="flex items-center gap-3">
-                      <FolderSync className="h-4 w-4 text-emerald-500" />
-                      <span>
-                        <span className="block font-medium text-zinc-900 dark:text-zinc-100">
-                          Ordner-Sync, Kalender &amp; Import
-                        </span>
-                        <span className="block text-[11px] text-zinc-500">
-                          Lokale Ordner, .ics-Termine &amp; Markdown
-                        </span>
-                      </span>
-                    </span>
-                    <ChevronRight className="h-4 w-4 text-zinc-400" />
-                  </button>
-
-                  <PWAInstallButton variant="row" />
-                </div>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      <MobileMoreSheet
+        open={sheetOpen}
+        theme={theme}
+        onClose={() => setSheetOpen(false)}
+        onToggleTheme={toggleTheme}
+        onSelectExtraView={(view) => {
+          setSheetOpen(false);
+          setEditingNoteId(null);
+          setExtraView(view);
+        }}
+        onOpenSettings={() => {
+          setSheetOpen(false);
+          openSettings('general');
+        }}
+        onOpenSecurity={() => {
+          setSheetOpen(false);
+          setSecurityModalOpen(true);
+        }}
+        onOpenP2p={() => {
+          setSheetOpen(false);
+          setP2pModalOpen(true);
+        }}
+        onOpenImportHub={onOpenImportHub}
+      />
     </div>
   );
 }

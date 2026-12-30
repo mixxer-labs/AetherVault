@@ -1,18 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  Bot,
   Check,
   Copy,
   Database,
   Download,
-  Eye,
-  EyeOff,
+  Globe,
   KeyRound,
   Lock,
+  Monitor,
   Moon,
   PenLine,
-  RefreshCw,
   RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
@@ -22,27 +20,34 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import type { AccentTheme, EditorFontSize, EditorWidth, McpPermissionLevel, ViewMode } from '../types';
+import type {
+  AccentTheme,
+  EditorFontSize,
+  EditorWidth,
+  SupportedLocale,
+  ThemePreference,
+  ViewMode,
+} from '../types';
+import { SUPPORTED_LOCALES } from '../i18n';
 import { useVault, type SettingsTab } from '../context/VaultContext';
-import type { StorageStats } from '../services/platformAdapter';
+import { LEGACY_PBKDF2_ITERATIONS_V1, PBKDF2_ITERATIONS } from '../services/cryptoVault';
+import { platformAdapter, type StorageStats } from '../services/platformAdapter';
 import type { NoteSortMode } from '../utils/noteStats';
+import {
+  MIN_EXPORT_PASSPHRASE_LENGTH,
+  MIN_VAULT_PASSPHRASE_LENGTH,
+} from '../utils/passphraseStrength';
+import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 import { SPRING_BOUNCY, SPRING_SNAPPY } from '../utils/motion';
 import { GlassSurface } from './GlassSurface';
 import { AetherLogo } from './AetherLogo';
-
-const SETTINGS_TABS: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
-  { id: 'general', label: 'Allgemein', icon: <SlidersHorizontal className="h-4 w-4" /> },
-  { id: 'editor', label: 'Editor', icon: <PenLine className="h-4 w-4" /> },
-  { id: 'security', label: 'Sicherheit', icon: <ShieldCheck className="h-4 w-4" /> },
-  { id: 'sync', label: 'Sync', icon: <Wifi className="h-4 w-4" /> },
-  { id: 'data', label: 'Daten & Datenschutz', icon: <Database className="h-4 w-4" /> },
-];
+import { PassphraseStrengthMeter } from './PassphraseStrengthMeter';
 
 const ACCENT_OPTIONS: { id: AccentTheme; label: string; swatch: string }[] = [
   { id: 'blue', label: 'Aether Blau', swatch: '#2563EB' },
   { id: 'graphite', label: 'Graphit', swatch: '#3F3F46' },
-  { id: 'emerald', label: 'Smaragd', swatch: '#059669' },
-  { id: 'amber', label: 'Bernstein', swatch: '#D97706' },
+  { id: 'emerald', label: 'Smaragd', swatch: '#047857' },
+  { id: 'amber', label: 'Bernstein', swatch: '#B45309' },
 ];
 
 const SHORTCUTS = [
@@ -122,8 +127,11 @@ export function SettingsModal() {
     setSettingsModalOpen,
     settingsTab,
     setSettingsTab,
-    theme,
-    toggleTheme,
+    themePreference,
+    setThemePreference,
+    locale,
+    setLanguage,
+    t,
     preferences,
     updatePreferences,
     noteSortMode,
@@ -139,10 +147,6 @@ export function SettingsModal() {
     toggleBroadcastMesh,
     setP2pModalOpen,
     setSecurityModalOpen,
-    setMcpModalOpen,
-    mcpPolicy,
-    updateMcpPolicy,
-    rotateMcpBearerToken,
     notes,
     trashCount,
     emptyTrash,
@@ -153,6 +157,14 @@ export function SettingsModal() {
     resetDemoVault,
     pushToast,
   } = useVault();
+
+  const settingsTabs: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
+    { id: 'general', label: t('settings.tabGeneral'), icon: <SlidersHorizontal className="h-4 w-4" /> },
+    { id: 'editor', label: t('settings.tabEditor'), icon: <PenLine className="h-4 w-4" /> },
+    { id: 'security', label: t('settings.tabSecurity'), icon: <ShieldCheck className="h-4 w-4" /> },
+    { id: 'sync', label: t('settings.tabSync'), icon: <Wifi className="h-4 w-4" /> },
+    { id: 'data', label: t('settings.tabData'), icon: <Database className="h-4 w-4" /> },
+  ];
 
   // Security local state
   const [passphrase, setPassphrase] = useState('');
@@ -166,11 +178,6 @@ export function SettingsModal() {
 
   // Sync local state
   const [deviceNameDraft, setDeviceNameDraft] = useState(syncState.deviceName);
-
-  // MCP local state
-  const [showToken, setShowToken] = useState(false);
-  const [copiedToken, setCopiedToken] = useState(false);
-  const [newBlindedTag, setNewBlindedTag] = useState('');
 
   // Data local state
   const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
@@ -200,11 +207,46 @@ export function SettingsModal() {
     };
   }, [notes]);
 
+  const [pendingDangerAction, setPendingDangerAction] = useState<null | 'reset' | 'clear'>(null);
+  const [dangerConfirmText, setDangerConfirmText] = useState('');
+  const [persistingBusy, setPersistingBusy] = useState(false);
+
+  const effectiveKdf =
+    security.kdfIterations ??
+    (security.encryptionEnabled && security.keyFormatVersion !== 2
+      ? LEGACY_PBKDF2_ITERATIONS_V1
+      : PBKDF2_ITERATIONS);
+  const kdfShortLabel = `PBKDF2 · ${Math.round(effectiveKdf / 1000)}k`;
+
+  const handleRequestPersistence = async () => {
+    setPersistingBusy(true);
+    try {
+      const granted = await platformAdapter.storage.requestPersistentStorage?.();
+      const updated = await getStorageStats();
+      setStorageStats(updated);
+      if (granted === true) {
+        pushToast(
+          'Dauerhafter Speicher aktiv',
+          'Der Browser schützt deinen lokalen Tresor nun bevorzugt vor automatischer Bereinigung.',
+          'success'
+        );
+      } else if (granted === false) {
+        pushToast(
+          'Browser-Entscheidung ausstehend',
+          'Manche Browser gewähren dauerhaften Speicher erst nach PWA-Installation oder Lesezeichen. Regelmäßige Backups bleiben wichtig.',
+          'info'
+        );
+      }
+    } finally {
+      setPersistingBusy(false);
+    }
+  };
+
   const handleEnableEncryption = async (e: React.FormEvent) => {
     e.preventDefault();
     setSecError('');
-    if (passphrase.length < 6) {
-      setSecError('Bitte mindestens 6 Zeichen für die Master-Passphrase wählen.');
+    if (passphrase.length < MIN_VAULT_PASSPHRASE_LENGTH) {
+      setSecError(`Bitte mindestens ${MIN_VAULT_PASSPHRASE_LENGTH} Zeichen für die Master-Passphrase wählen.`);
       return;
     }
     if (passphrase !== confirmPass) {
@@ -217,6 +259,8 @@ export function SettingsModal() {
       setOneTimeRecovery(words);
       setPassphrase('');
       setConfirmPass('');
+    } catch (err) {
+      setSecError(err instanceof Error ? err.message : 'Verschlüsselung konnte nicht aktiviert werden.');
     } finally {
       setSecBusy(false);
     }
@@ -226,16 +270,6 @@ export function SettingsModal() {
     e.preventDefault();
     const ok = await verifyRecoveryPhrase(recoveryVerifyInput);
     setRecoveryVerifyStatus(ok ? 'ok' : 'fail');
-  };
-
-  const handleAddBlindedTag = (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = newBlindedTag.trim().toLowerCase().replace(/^#+/, '');
-    if (!clean) return;
-    if (!mcpPolicy.blindedTags.includes(clean)) {
-      updateMcpPolicy({ blindedTags: [...mcpPolicy.blindedTags, clean] });
-    }
-    setNewBlindedTag('');
   };
 
   const handleMarkdownExport = () => {
@@ -257,8 +291,12 @@ export function SettingsModal() {
   };
 
   const handleAetherExport = async () => {
-    if (aetherPass.length < 4) {
-      pushToast('Passwort erforderlich', 'Mindestens 4 Zeichen für das verschlüsselte Backup.', 'warning');
+    if (aetherPass.length < MIN_EXPORT_PASSPHRASE_LENGTH) {
+      pushToast(
+        'Starkes Backup-Passwort nötig',
+        `Mindestens ${MIN_EXPORT_PASSPHRASE_LENGTH} Zeichen für das verschlüsselte Backup.`,
+        'warning'
+      );
       return;
     }
     const encryptedJson = await exportEncryptedAetherFile(aetherPass);
@@ -286,6 +324,8 @@ export function SettingsModal() {
     e.target.value = '';
   };
 
+  const dialogRef = useModalFocusTrap(settingsModalOpen, () => setSettingsModalOpen(false));
+
   return (
     <AnimatePresence>
       {settingsModalOpen && (
@@ -294,6 +334,7 @@ export function SettingsModal() {
           onClick={() => setSettingsModalOpen(false)}
         >
           <motion.div
+            ref={dialogRef}
             initial={{ opacity: 0, scale: 0.96, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
@@ -301,8 +342,9 @@ export function SettingsModal() {
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
-            aria-label="Einstellungen"
-            className="w-full max-w-4xl max-h-[88vh] flex flex-col"
+            aria-label={t('settings.title')}
+            tabIndex={-1}
+            className="w-full max-w-4xl max-h-[88vh] flex flex-col focus:outline-none"
           >
             <GlassSurface
               strong
@@ -315,16 +357,16 @@ export function SettingsModal() {
                     <AetherLogo size={24} />
                     <div>
                       <div className="text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
-                        Einstellungen
+                        {t('settings.title')}
                       </div>
                       <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                        Version 1.0 · Offline
+                        {t('settings.versionOffline')}
                       </div>
                     </div>
                   </div>
 
-                  <nav aria-label="Einstellungskategorien" className="space-y-1">
-                    {SETTINGS_TABS.map((tab) => {
+                  <nav aria-label={t('settings.title')} className="space-y-1">
+                    {settingsTabs.map((tab) => {
                       const active = settingsTab === tab.id;
                       return (
                         <button
@@ -347,8 +389,10 @@ export function SettingsModal() {
                 </div>
 
                 <div className="rounded-xl border border-[var(--aether-border)] bg-[var(--aether-surface)]/70 px-3 py-2.5 text-[11px] text-zinc-500 dark:text-zinc-400 space-y-0.5">
-                  <div className="font-medium text-zinc-800 dark:text-zinc-200">100 % Privat</div>
-                  <div>Keine Server · Keine Werbung</div>
+                  <div className="font-medium text-zinc-800 dark:text-zinc-200">
+                    {t('app.privacyFooterTitle')}
+                  </div>
+                  <div>{t('app.privacyFooterSub')}</div>
                 </div>
               </aside>
 
@@ -360,12 +404,12 @@ export function SettingsModal() {
                     <div className="flex items-center gap-2.5 min-w-0">
                       <AetherLogo size={22} className="md:hidden shrink-0" />
                       <h2 className="truncate text-base font-semibold text-zinc-900 dark:text-zinc-50">
-                        {SETTINGS_TABS.find((t) => t.id === settingsTab)?.label ?? 'Einstellungen'}
+                        {settingsTabs.find((tab) => tab.id === settingsTab)?.label ?? t('settings.title')}
                       </h2>
                     </div>
                     <button
                       type="button"
-                      aria-label="Einstellungen schließen"
+                      aria-label={t('common.close')}
                       onClick={() => setSettingsModalOpen(false)}
                       className="rounded-xl p-1.5 text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-white/10 hover:text-zinc-700 dark:hover:text-zinc-100 transition-colors"
                     >
@@ -376,10 +420,10 @@ export function SettingsModal() {
                   {/* Mobile Category Bar */}
                   <div
                     role="tablist"
-                    aria-label="Einstellungskategorien"
+                    aria-label={t('settings.title')}
                     className="flex md:hidden items-center gap-1.5 overflow-x-auto pb-0.5"
                   >
-                    {SETTINGS_TABS.map((tab) => {
+                    {settingsTabs.map((tab) => {
                       const active = settingsTab === tab.id;
                       return (
                         <button
@@ -409,44 +453,70 @@ export function SettingsModal() {
                     <>
                       <div className="rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)]/80 px-4 py-2 divide-y divide-[var(--aether-hairline)]">
                         <SettingRow
-                          title="Erscheinungsbild"
-                          description="Wechsle zwischen hellem Warm-Paper und mattem Graphit."
+                          title={t('settings.language')}
+                          description={t('settings.languageDesc')}
                         >
-                          <div className="inline-flex rounded-xl border border-[var(--aether-border)] bg-[var(--aether-bg)] p-0.5 text-xs">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (theme !== 'light') toggleTheme();
-                              }}
-                              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition-colors ${
-                                theme === 'light'
-                                  ? 'bg-[var(--aether-surface)] text-zinc-900 shadow-xs'
-                                  : 'text-zinc-500'
-                              }`}
+                          <div className="inline-flex items-center gap-2">
+                            <Globe className="h-3.5 w-3.5 text-zinc-400" />
+                            <select
+                              aria-label={t('settings.language')}
+                              value={locale}
+                              onChange={(e) => setLanguage(e.target.value as SupportedLocale)}
+                              className="rounded-xl border border-[var(--aether-border)] bg-[var(--aether-bg)] px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none"
                             >
-                              <Sun className="h-3.5 w-3.5" />
-                              Hell
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (theme !== 'dark') toggleTheme();
-                              }}
-                              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition-colors ${
-                                theme === 'dark'
-                                  ? 'bg-[var(--aether-surface)] text-zinc-100 shadow-xs'
-                                  : 'text-zinc-500'
-                              }`}
-                            >
-                              <Moon className="h-3.5 w-3.5" />
-                              Dunkel
-                            </button>
+                              {SUPPORTED_LOCALES.map((loc) => (
+                                <option key={loc.code} value={loc.code}>
+                                  {loc.nativeName}
+                                </option>
+                              ))}
+                            </select>
                           </div>
                         </SettingRow>
 
                         <SettingRow
-                          title="Akzentfarbe"
-                          description="Deine bevorzugte Farbe für Buttons, Auswahl und Fortschritt."
+                          title={t('settings.appearance')}
+                          description={t('settings.appearanceDesc')}
+                        >
+                          <div className="inline-flex rounded-xl border border-[var(--aether-border)] bg-[var(--aether-bg)] p-0.5 text-xs">
+                            {(
+                              [
+                                {
+                                  id: 'system' as ThemePreference,
+                                  label: t('nav.themeSystem'),
+                                  icon: <Monitor className="h-3.5 w-3.5" />,
+                                },
+                                {
+                                  id: 'light' as ThemePreference,
+                                  label: t('nav.themeLightShort'),
+                                  icon: <Sun className="h-3.5 w-3.5" />,
+                                },
+                                {
+                                  id: 'dark' as ThemePreference,
+                                  label: t('nav.themeDarkShort'),
+                                  icon: <Moon className="h-3.5 w-3.5" />,
+                                },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setThemePreference(opt.id)}
+                                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium transition-colors ${
+                                  themePreference === opt.id
+                                    ? 'bg-[var(--aether-surface)] text-zinc-900 dark:text-zinc-100 shadow-xs'
+                                    : 'text-zinc-500'
+                                }`}
+                              >
+                                {opt.icon}
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </SettingRow>
+
+                        <SettingRow
+                          title={t('settings.accent')}
+                          description={t('settings.accentDesc')}
                         >
                           <div className="flex items-center gap-2">
                             {ACCENT_OPTIONS.map((opt) => {
@@ -455,7 +525,7 @@ export function SettingsModal() {
                                 <button
                                   key={opt.id}
                                   type="button"
-                                  aria-label={`Akzentfarbe ${opt.label}`}
+                                  aria-label={`${t('settings.accent')} ${opt.label}`}
                                   title={opt.label}
                                   onClick={() => updatePreferences({ accent: opt.id })}
                                   className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-all ${
@@ -476,34 +546,34 @@ export function SettingsModal() {
                         </SettingRow>
 
                         <SettingRow
-                          title="Standard-Startansicht"
-                          description="Welche Ansicht beim Öffnen von Aether Vault zuerst erscheint."
+                          title={t('settings.defaultView')}
+                          description={t('settings.defaultViewDesc')}
                         >
                           <select
-                            aria-label="Standard-Startansicht"
+                            aria-label={t('settings.defaultView')}
                             value={preferences.defaultView}
                             onChange={(e) =>
                               updatePreferences({ defaultView: e.target.value as ViewMode })
                             }
                             className="rounded-xl border border-[var(--aether-border)] bg-[var(--aether-bg)] px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none"
                           >
-                            <option value="documents">Notizen</option>
-                            <option value="cards">Karten</option>
-                            <option value="daily">Heute</option>
-                            <option value="database">Datenbank</option>
-                            <option value="graph">Wissensgraph</option>
-                            <option value="canvas">Canvas</option>
+                            <option value="documents">{t('nav.notes')}</option>
+                            <option value="cards">{t('nav.cards')}</option>
+                            <option value="daily">{t('nav.today')}</option>
+                            <option value="database">{t('nav.database')}</option>
+                            <option value="graph">{t('nav.graph')}</option>
+                            <option value="canvas">{t('nav.canvas')}</option>
                           </select>
                         </SettingRow>
 
                         <SettingRow
-                          title="Reduzierte Bewegung"
-                          description="Reduziert Übergänge und Feder-Animationen für ruhigeres Arbeiten."
+                          title={t('settings.reducedMotion')}
+                          description={t('settings.reducedMotionDesc')}
                         >
                           <ToggleSwitch
                             checked={preferences.reducedMotion}
                             onChange={(v) => updatePreferences({ reducedMotion: v })}
-                            label="Reduzierte Bewegung umschalten"
+                            label={t('settings.reducedMotion')}
                           />
                         </SettingRow>
                       </div>
@@ -511,7 +581,7 @@ export function SettingsModal() {
                       {/* Keyboard Shortcuts Reference */}
                       <div className="rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)]/80 p-4 space-y-2.5">
                         <div className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                          Tastenkürzel
+                          {t('settings.shortcuts')}
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                           {SHORTCUTS.map((sc) => (
@@ -660,19 +730,23 @@ export function SettingsModal() {
                         <div className="rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)]/80 p-3">
                           <div className="text-zinc-500">KDF-Schutz</div>
                           <div className="mt-1 font-semibold tabular-nums text-zinc-900 dark:text-zinc-50">
-                            PBKDF2 · 300k
+                            {kdfShortLabel}
                           </div>
                         </div>
                         <div className="rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)]/80 p-3">
-                          <div className="text-zinc-500">Cloud-Calls</div>
-                          <div className="mt-1 font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
-                            0 (Zero-Cloud)
+                          <div className="text-zinc-500">Netzwerk-Schutz</div>
+                          <div className="mt-1 font-semibold text-emerald-600 dark:text-emerald-400">
+                            Lokal · CSP aktiv
                           </div>
                         </div>
                         <div className="rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)]/80 p-3">
                           <div className="text-zinc-500">Recovery-Schutz</div>
                           <div className="mt-1 font-semibold text-zinc-900 dark:text-zinc-50">
-                            {security.recoveryHashHex ? 'SHA-256 Hash' : 'Nicht aktiv'}
+                            {security.wrappedByRecovery
+                              ? 'Key-Wrapping v2'
+                              : security.recoveryHashHex
+                                ? 'Format v1'
+                                : 'Nicht aktiv'}
                           </div>
                         </div>
                       </div>
@@ -703,37 +777,46 @@ export function SettingsModal() {
                         </div>
 
                         {!security.encryptionEnabled ? (
-                          <form onSubmit={handleEnableEncryption} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-                            <input
-                              type="password"
-                              value={passphrase}
-                              onChange={(e) => setPassphrase(e.target.value)}
-                              placeholder="Passphrase (min. 6 Zeichen)"
-                              aria-label="Neue Master-Passphrase"
-                              className="rounded-xl border border-[var(--aether-border)] bg-[var(--aether-bg)] px-3 py-2 text-zinc-900 dark:text-zinc-100 focus:outline-none"
-                            />
-                            <input
-                              type="password"
-                              value={confirmPass}
-                              onChange={(e) => setConfirmPass(e.target.value)}
-                              placeholder="Passphrase bestätigen"
-                              aria-label="Master-Passphrase bestätigen"
-                              className="rounded-xl border border-[var(--aether-border)] bg-[var(--aether-bg)] px-3 py-2 text-zinc-900 dark:text-zinc-100 focus:outline-none"
-                            />
-                            <button
-                              type="submit"
-                              disabled={secBusy}
-                              className="rounded-xl bg-[var(--aether-accent)] px-4 py-2 font-medium text-[var(--aether-accent-contrast)] hover:opacity-90 disabled:opacity-50 transition-opacity"
-                            >
-                              {secBusy ? 'Leite Schlüssel ab…' : 'Tresor verschlüsseln'}
-                            </button>
-                            {secError && <p className="sm:col-span-3 text-rose-500">{secError}</p>}
+                          <form onSubmit={handleEnableEncryption} className="space-y-2.5 text-xs">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                              <input
+                                type="password"
+                                value={passphrase}
+                                onChange={(e) => {
+                                  setPassphrase(e.target.value);
+                                  if (secError) setSecError('');
+                                }}
+                                placeholder={`Passphrase (min. ${MIN_VAULT_PASSPHRASE_LENGTH} Zeichen)`}
+                                aria-label="Neue Master-Passphrase"
+                                className="rounded-xl border border-[var(--aether-border)] bg-[var(--aether-bg)] px-3 py-2 text-zinc-900 dark:text-zinc-100 focus:outline-none"
+                              />
+                              <input
+                                type="password"
+                                value={confirmPass}
+                                onChange={(e) => {
+                                  setConfirmPass(e.target.value);
+                                  if (secError) setSecError('');
+                                }}
+                                placeholder="Passphrase bestätigen"
+                                aria-label="Master-Passphrase bestätigen"
+                                className="rounded-xl border border-[var(--aether-border)] bg-[var(--aether-bg)] px-3 py-2 text-zinc-900 dark:text-zinc-100 focus:outline-none"
+                              />
+                              <button
+                                type="submit"
+                                disabled={secBusy}
+                                className="rounded-xl bg-[var(--aether-accent)] px-4 py-2 font-medium text-[var(--aether-accent-contrast)] hover:opacity-90 disabled:opacity-50 transition-opacity"
+                              >
+                                {secBusy ? 'Leite Schlüssel ab…' : 'Tresor verschlüsseln'}
+                              </button>
+                            </div>
+                            <PassphraseStrengthMeter passphrase={passphrase} />
+                            {secError && <p className="text-rose-500">{secError}</p>}
                           </form>
                         ) : (
                           <div className="space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                               <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                                Aktiv · Progressive Brute-Force-Sperre nach 5 Fehlversuchen.
+                                Aktiv · Verzögerung nach 5 Fehlversuchen im Browser.
                               </span>
                               <label className="inline-flex items-center gap-2 text-zinc-600 dark:text-zinc-300">
                                 Auto-Lock:
@@ -749,6 +832,9 @@ export function SettingsModal() {
                                 </select>
                               </label>
                             </div>
+                            <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                              Sicherheitshinweis: Die Wartezeit nach Fehlversuchen schützt nur in dieser Browser-Oberfläche – nicht gegen Offline-Angriffe auf eine kopierte Datenbank. Den echten Schutz liefern PBKDF2-SHA256 ({effectiveKdf.toLocaleString('de-DE')} Iterationen) und eine starke Passphrase mit mindestens 12 Zeichen.
+                            </p>
 
                             {security.recoveryHashHex && (
                               <form onSubmit={handleVerifyRecovery} className="pt-2 border-t border-[var(--aether-hairline)] space-y-2 text-xs">
@@ -909,151 +995,7 @@ export function SettingsModal() {
                     </div>
                   )}
 
-                  {/* 5. KI-AGENTEN & MCP */}
-                  {settingsTab === 'mcp' && (
-                    <div className="space-y-4">
-                      <div className="rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)]/80 px-4 py-2 divide-y divide-[var(--aether-hairline)]">
-                        <SettingRow
-                          title="MCP-Berechtigungsstufe"
-                          description="Steuert, ob lokale KI-Agenten lesen, anfragen oder schreiben dürfen."
-                        >
-                          <select
-                            aria-label="MCP-Berechtigungsstufe"
-                            value={mcpPolicy.level}
-                            onChange={(e) =>
-                              updateMcpPolicy({ level: e.target.value as McpPermissionLevel })
-                            }
-                            className="rounded-xl border border-[var(--aether-border)] bg-[var(--aether-bg)] px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none"
-                          >
-                            <option value="disabled">Deaktiviert</option>
-                            <option value="read-only">Nur Lesen</option>
-                            <option value="approval">Schreiben mit Freigabe</option>
-                            <option value="full">Vollzugriff (mit Rollback)</option>
-                          </select>
-                        </SettingRow>
-
-                        <SettingRow
-                          title="Bearer-Token für window.aetherAPI erzwingen"
-                          description="Verlangt bei jedem externen Browser-Skript-Aufruf einen gültigen Token."
-                        >
-                          <ToggleSwitch
-                            checked={preferences.requireMcpTokenForWindowApi}
-                            onChange={(v) =>
-                              updatePreferences({ requireMcpTokenForWindowApi: v })
-                            }
-                            label="Bearer-Token für window.aetherAPI erzwingen"
-                          />
-                        </SettingRow>
-                      </div>
-
-                      {/* Bearer Token Rotation */}
-                      <div className="rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)]/80 p-4 space-y-3 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <div>
-                            <div className="font-semibold text-zinc-900 dark:text-zinc-100">
-                              Lokaler MCP Bearer-Token
-                            </div>
-                            <div className="text-[11px] text-zinc-500">
-                              Konstantzeit-geprüft · Rate-Limit: max. 60 Anfragen/Min.
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => rotateMcpBearerToken()}
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--aether-border)] px-3 py-1.5 font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-white/10"
-                          >
-                            <RefreshCw className="h-3.5 w-3.5" />
-                            Token rotieren
-                          </button>
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          <code className="flex-1 truncate rounded-xl bg-[var(--aether-bg)] px-3 py-2 font-mono text-[11px] text-zinc-800 dark:text-zinc-200">
-                            {showToken
-                              ? mcpPolicy.bearerToken
-                              : `${mcpPolicy.bearerToken.slice(0, 14)}••••••••••••••••••••`}
-                          </code>
-                          <button
-                            type="button"
-                            aria-label={showToken ? 'Token verbergen' : 'Token anzeigen'}
-                            onClick={() => setShowToken((v) => !v)}
-                            className="rounded-xl border border-[var(--aether-border)] p-2 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
-                          >
-                            {showToken ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              navigator.clipboard?.writeText(mcpPolicy.bearerToken).catch(() => {});
-                              setCopiedToken(true);
-                              setTimeout(() => setCopiedToken(false), 1800);
-                            }}
-                            className="inline-flex items-center gap-1 rounded-xl border border-[var(--aether-border)] px-3 py-2 font-medium text-zinc-700 dark:text-zinc-200"
-                          >
-                            {copiedToken ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-                            {copiedToken ? 'Kopiert' : 'Kopieren'}
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* AI-Blinded Tags */}
-                      <div className="rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)]/80 p-4 space-y-3 text-xs">
-                        <div className="font-semibold text-zinc-900 dark:text-zinc-100">
-                          KI-Sperrzonen-Tags (AI-Blinded Firewall)
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {mcpPolicy.blindedTags.map((tag) => (
-                            <span
-                              key={tag}
-                              className="inline-flex items-center gap-1 rounded-lg border border-rose-500/25 bg-rose-500/10 px-2.5 py-1 text-[11px] font-medium text-rose-600 dark:text-rose-300"
-                            >
-                              #{tag}
-                              <button
-                                type="button"
-                                aria-label={`Tag ${tag} entfernen`}
-                                onClick={() =>
-                                  updateMcpPolicy({
-                                    blindedTags: mcpPolicy.blindedTags.filter((t) => t !== tag),
-                                  })
-                                }
-                                className="ml-0.5 hover:opacity-70"
-                              >
-                                <X className="h-3 w-3" />
-                              </button>
-                            </span>
-                          ))}
-                        </div>
-                        <form onSubmit={handleAddBlindedTag} className="flex gap-2">
-                          <input
-                            type="text"
-                            value={newBlindedTag}
-                            onChange={(e) => setNewBlindedTag(e.target.value)}
-                            placeholder="Neuen geschützten Tag hinzufügen (z. B. steuer)…"
-                            className="flex-1 rounded-xl border border-[var(--aether-border)] bg-[var(--aether-bg)] px-3 py-1.5 text-zinc-900 dark:text-zinc-100 focus:outline-none"
-                          />
-                          <button
-                            type="submit"
-                            className="rounded-xl bg-zinc-900 dark:bg-zinc-100 px-3 py-1.5 font-medium text-white dark:text-zinc-900"
-                          >
-                            Hinzufügen
-                          </button>
-                        </form>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSettingsModalOpen(false);
-                          setMcpModalOpen(true);
-                        }}
-                        className="text-xs font-medium text-[var(--aether-accent)] hover:underline"
-                      >
-                        Live MCP-Inspector, Freigabe-Queue &amp; Audit-Log öffnen →
-                      </button>
-                    </div>
-                  )}
-
-                  {/* 6. DATEN & SICHERUNG */}
+                  {/* 5. DATEN & SICHERUNG */}
                   {settingsTab === 'data' && (
                     <div className="space-y-4">
                       {/* Live Storage Breakdown */}
@@ -1165,7 +1107,62 @@ export function SettingsModal() {
                         </p>
                       </div>
 
-                      {/* Maintenance & Play Store Data Deletion Controls */}
+                      {/* Storage Persistence Status & Backup Advice (P1-6, P1-8) */}
+                      <div className="rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)]/80 p-4 space-y-2.5 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="font-semibold text-zinc-900 dark:text-zinc-100">
+                              Speicher-Persistenz (Schutz vor Browser-Bereinigung)
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                              {storageStats?.persisted === true
+                                ? 'Aktiv: Dieser Browser behandelt den lokalen Tresor als dauerhaften Speicher.'
+                                : storageStats?.persisted === false
+                                  ? 'Standard-Modus: Bei starkem Speicherplatzmangel kann der Browser Daten räumen. Regelmäßige .aether- oder Markdown-Backups werden empfohlen.'
+                                  : 'Persistenz-Status konnte in diesem Browser nicht abgefragt werden. Bitte regelmäßig lokale Backups exportieren.'}
+                            </p>
+                          </div>
+                          {storageStats?.persisted !== true && (
+                            <button
+                              type="button"
+                              disabled={persistingBusy}
+                              onClick={() => void handleRequestPersistence()}
+                              className="rounded-xl border border-[var(--aether-border)] px-3 py-1.5 font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-white/10 disabled:opacity-50"
+                            >
+                              {persistingBusy ? 'Prüfe…' : 'Speicherschutz anfordern'}
+                            </button>
+                          )}
+                        </div>
+                        {storageStats?.isFallback && (
+                          <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-2.5 text-[11px] text-amber-800 dark:text-amber-200">
+                            Hinweis: Aktives Speicher-Backend ist <strong>{storageStats.backend}</strong> statt IndexedDB (z. B. privates Fenster). Exportiere wichtige Notizen regelmäßig als Datei.
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Sane Vault Hygiene: Monthly Backup Reminder & 30-Day Trash Retention */}
+                      <div className="rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)]/80 px-4 py-2 divide-y divide-[var(--aether-hairline)]">
+                        <SettingRow
+                          title={t('settings.backupReminderTitle')}
+                          description={t('settings.backupReminderDesc')}
+                        >
+                          <ToggleSwitch
+                            checked={preferences.monthlyBackupReminder}
+                            onChange={(v) => updatePreferences({ monthlyBackupReminder: v })}
+                            label={t('settings.backupReminderTitle')}
+                          />
+                        </SettingRow>
+                        <SettingRow
+                          title={t('settings.trashRetention')}
+                          description={t('settings.trashRetentionDesc')}
+                        >
+                          <span className="rounded-lg bg-zinc-100 dark:bg-white/[0.06] px-2.5 py-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
+                            30 Tage
+                          </span>
+                        </SettingRow>
+                      </div>
+
+                      {/* Maintenance & Safe Data Deletion Controls (P1-7) */}
                       <div className="rounded-2xl border border-[var(--aether-border)] bg-[var(--aether-surface)]/80 p-4 space-y-3 text-xs">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="text-zinc-500">
@@ -1185,45 +1182,84 @@ export function SettingsModal() {
                               type="button"
                               onClick={() => {
                                 setConfirmClearAll(false);
-                                void resetDemoVault(false);
+                                setPendingDangerAction('reset');
+                                setDangerConfirmText('');
                               }}
                               className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--aether-border)] px-3 py-1.5 font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-white/10"
                             >
                               <RotateCcw className="h-3.5 w-3.5" />
                               Beispiel-Notizen laden
                             </button>
-                            {!confirmClearAll ? (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmClearAll(true)}
-                                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-1.5 font-medium text-rose-600 dark:text-rose-300 hover:bg-rose-500/20"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                                Alle lokalen Daten löschen
-                              </button>
-                            ) : (
-                              <div className="inline-flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setConfirmClearAll(false);
-                                    void resetDemoVault(true);
-                                  }}
-                                  className="rounded-xl bg-rose-600 px-3 py-1.5 font-semibold text-white hover:bg-rose-500"
-                                >
-                                  Endgültig löschen
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmClearAll(false)}
-                                  className="rounded-xl border border-[var(--aether-border)] px-2.5 py-1.5 font-medium text-zinc-500"
-                                >
-                                  Abbrechen
-                                </button>
-                              </div>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmClearAll(true);
+                                setPendingDangerAction('clear');
+                                setDangerConfirmText('');
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-1.5 font-medium text-rose-600 dark:text-rose-300 hover:bg-rose-500/20"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Alle lokalen Daten löschen
+                            </button>
                           </div>
                         </div>
+
+                        {(pendingDangerAction || confirmClearAll) && (
+                          <div className="rounded-xl border border-rose-500/35 bg-rose-500/[0.08] p-3.5 space-y-2.5">
+                            <div className="font-semibold text-rose-700 dark:text-rose-200">
+                              {pendingDangerAction === 'reset'
+                                ? 'Aktuellen Tresor durch Beispiel-Notizen überschreiben?'
+                                : 'Alle lokalen Notizen, Fokus-Daten und Schlüssel dauerhaft löschen?'}
+                            </div>
+                            <p className="text-[11px] leading-relaxed text-rose-700/90 dark:text-rose-200/90">
+                              Dieser Schritt entfernt alle lokalen Daten unwiderruflich. Lade dir bei Bedarf vorher ein Backup herunter und tippe anschließend <strong>LÖSCHEN</strong> ein.
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={handleMarkdownExport}
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--aether-border)] bg-[var(--aether-bg)] px-3 py-1.5 font-medium text-zinc-800 dark:text-zinc-100"
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                                Vorher Backup (.md) sichern
+                              </button>
+                              <input
+                                type="text"
+                                value={dangerConfirmText}
+                                onChange={(e) => setDangerConfirmText(e.target.value)}
+                                placeholder="LÖSCHEN eintippen…"
+                                aria-label="Bestätigungstext LÖSCHEN"
+                                className="w-40 rounded-xl border border-rose-500/35 bg-[var(--aether-bg)] px-2.5 py-1.5 text-xs text-zinc-900 dark:text-zinc-100"
+                              />
+                              <button
+                                type="button"
+                                disabled={dangerConfirmText.trim().toUpperCase() !== 'LÖSCHEN'}
+                                onClick={() => {
+                                  const clearOnly = pendingDangerAction !== 'reset';
+                                  setPendingDangerAction(null);
+                                  setConfirmClearAll(false);
+                                  setDangerConfirmText('');
+                                  void resetDemoVault(clearOnly);
+                                }}
+                                className="rounded-xl bg-rose-600 px-3 py-1.5 font-semibold text-white hover:bg-rose-500 disabled:opacity-40"
+                              >
+                                Endgültig bestätigen
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPendingDangerAction(null);
+                                  setConfirmClearAll(false);
+                                  setDangerConfirmText('');
+                                }}
+                                className="rounded-xl border border-[var(--aether-border)] px-2.5 py-1.5 font-medium text-zinc-500"
+                              >
+                                Abbrechen
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Download, Smartphone, WifiOff, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
+import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 import { GlassSurface } from './GlassSurface';
 
 interface PWAInstallButtonProps {
@@ -10,6 +11,7 @@ interface PWAInstallButtonProps {
 export function PWAInstallButton({ variant = 'compact' }: PWAInstallButtonProps) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
+  const dialogRef = useModalFocusTrap(showGuide, () => setShowGuide(false));
 
   if (isInstalled) {
     return null;
@@ -62,11 +64,19 @@ export function PWAInstallButton({ variant = 'compact' }: PWAInstallButtonProps)
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
           onClick={() => setShowGuide(false)}
         >
-          <GlassSurface
-            strong
-            className="w-full max-w-sm rounded-2xl p-5 shadow-2xl space-y-4"
+          <div
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={isIOS ? 'Auf iPhone / iPad installieren' : 'Aether Vault als App installieren'}
+            tabIndex={-1}
+            className="w-full max-w-sm focus:outline-none"
             onClick={(e) => e.stopPropagation()}
           >
+            <GlassSurface
+              strong
+              className="w-full rounded-2xl p-5 shadow-2xl space-y-4"
+            >
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-50">
@@ -121,6 +131,7 @@ export function PWAInstallButton({ variant = 'compact' }: PWAInstallButtonProps)
               Verstanden
             </button>
           </GlassSurface>
+          </div>
         </div>
       )}
     </>

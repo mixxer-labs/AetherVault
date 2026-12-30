@@ -1,7 +1,11 @@
 node_modules/
 build/
 dist/
+dev-dist/
 coverage/
+.aistudio/
+.playwright-cli/
+*.tsbuildinfo
 .DS_Store
 *.log
 .env*

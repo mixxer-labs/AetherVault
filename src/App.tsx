@@ -1,10 +1,13 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   CalendarDays,
+  Check,
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  Copy,
+  Download,
   FileText,
   Folder as FolderIcon,
   FolderPlus,
@@ -38,45 +41,65 @@ import { SPRING_BOUNCY, SPRING_FLUID, SPRING_SNAPPY } from './utils/motion';
 import { parsePlayStoreLaunchIntent } from './utils/playStoreLaunch';
 import { AetherLogo } from './components/AetherLogo';
 import { GlassSurface } from './components/GlassSurface';
-import { MobileShell } from './components/MobileShell';
-import { CardsView } from './components/CardsView';
 import { DocumentsView } from './components/DocumentsView';
-import { DailyView } from './components/DailyView';
-import { DatabaseView } from './components/DatabaseView';
-import { GraphView } from './components/GraphView';
-import { CanvasView } from './components/CanvasView';
-import { VersionHistoryDrawer } from './components/VersionHistoryDrawer';
-import { SecurityVaultModal } from './components/SecurityVaultModal';
-import { SettingsModal } from './components/SettingsModal';
-import { P2PSyncModal } from './components/P2PSyncModal';
-import { McpAgentHubModal } from './components/McpAgentHubModal';
-import { CommandPalette } from './components/CommandPalette';
 import { LockScreen } from './components/LockScreen';
 import { FocusTimerPopover } from './components/FocusTimerPopover';
-import { VoiceCaptureModal } from './components/VoiceCaptureModal';
-import { LocalIntegrationsHubModal } from './components/LocalIntegrationsHubModal';
 import { OfflineIndicator } from './components/PWAInstallButton';
 
-const PRIMARY_WORKSPACES: { id: ViewMode; label: string; icon: React.ReactNode }[] = [
-  { id: 'daily', label: 'Heute', icon: <CalendarDays className="h-4 w-4" /> },
-  { id: 'documents', label: 'Notizen', icon: <FileText className="h-4 w-4" /> },
-  { id: 'cards', label: 'Karten', icon: <LayoutGrid className="h-4 w-4" /> },
-];
+const MobileShell = lazy(() =>
+  import('./components/MobileShell').then((m) => ({ default: m.MobileShell }))
+);
+const CardsView = lazy(() =>
+  import('./components/CardsView').then((m) => ({ default: m.CardsView }))
+);
+const DailyView = lazy(() =>
+  import('./components/DailyView').then((m) => ({ default: m.DailyView }))
+);
+const DatabaseView = lazy(() =>
+  import('./components/DatabaseView').then((m) => ({ default: m.DatabaseView }))
+);
+const GraphView = lazy(() =>
+  import('./components/GraphView').then((m) => ({ default: m.GraphView }))
+);
+const CanvasView = lazy(() =>
+  import('./components/CanvasView').then((m) => ({ default: m.CanvasView }))
+);
+const VersionHistoryDrawer = lazy(() =>
+  import('./components/VersionHistoryDrawer').then((m) => ({ default: m.VersionHistoryDrawer }))
+);
+const SecurityVaultModal = lazy(() =>
+  import('./components/SecurityVaultModal').then((m) => ({ default: m.SecurityVaultModal }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+const P2PSyncModal = lazy(() =>
+  import('./components/P2PSyncModal').then((m) => ({ default: m.P2PSyncModal }))
+);
+const CommandPalette = lazy(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+const VoiceCaptureModal = lazy(() =>
+  import('./components/VoiceCaptureModal').then((m) => ({ default: m.VoiceCaptureModal }))
+);
+const LocalIntegrationsHubModal = lazy(() =>
+  import('./components/LocalIntegrationsHubModal').then((m) => ({
+    default: m.LocalIntegrationsHubModal,
+  }))
+);
 
-const EXTRA_WORKSPACES: { id: ViewMode; label: string; icon: React.ReactNode }[] = [
-  { id: 'database', label: 'Datenbank', icon: <Table2 className="h-4 w-4" /> },
-  { id: 'graph', label: 'Wissensgraph', icon: <GitBranch className="h-4 w-4" /> },
-  { id: 'canvas', label: 'Canvas', icon: <Waypoints className="h-4 w-4" /> },
-];
+const OnboardingFlow = lazy(() =>
+  import('./components/OnboardingFlow').then((m) => ({ default: m.OnboardingFlow }))
+);
 
-const ALL_VIEW_LABELS: Record<ViewMode, string> = {
-  daily: 'Heute',
-  documents: 'Notizen',
-  cards: 'Karten',
-  database: 'Datenbank',
-  graph: 'Wissensgraph',
-  canvas: 'Canvas',
-};
+function ViewChunkFallback() {
+  const { t } = useVault();
+  return (
+    <div className="flex h-full min-h-[240px] items-center justify-center text-xs text-zinc-400">
+      {t('app.loadingView')}
+    </div>
+  );
+}
 
 const OBJECT_TYPES: ObjectType[] = ['Notiz', 'Projekt', 'Aufgabe', 'Wissen', 'Meeting', 'Buch'];
 
@@ -119,11 +142,25 @@ function DesktopSidebar({ onOpenImportHub }: { onOpenImportHub: () => void }) {
     setCommandPaletteOpen,
     setSecurityModalOpen,
     setP2pModalOpen,
+    t,
   } = useVault();
 
   const [addingFolder, setAddingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+
+  const primaryWorkspaces: { id: ViewMode; label: string; icon: React.ReactNode }[] = [
+    { id: 'daily', label: t('nav.today'), icon: <CalendarDays className="h-4 w-4" /> },
+    { id: 'documents', label: t('nav.notes'), icon: <FileText className="h-4 w-4" /> },
+    { id: 'cards', label: t('nav.cards'), icon: <LayoutGrid className="h-4 w-4" /> },
+  ];
+
+  const extraWorkspaces: { id: ViewMode; label: string; icon: React.ReactNode }[] = [
+    { id: 'database', label: t('nav.database'), icon: <Table2 className="h-4 w-4" /> },
+    { id: 'graph', label: t('nav.graph'), icon: <GitBranch className="h-4 w-4" /> },
+    { id: 'canvas', label: t('nav.canvas'), icon: <Waypoints className="h-4 w-4" /> },
+  ];
 
   const counts = useMemo(() => {
     const active = notes.filter((n) => !n.deleted);
@@ -180,12 +217,12 @@ function DesktopSidebar({ onOpenImportHub }: { onOpenImportHub: () => void }) {
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
-          aria-label="Globale Suche und Befehle öffnen"
+          aria-label={t('nav.searchAria')}
           className="flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--aether-border)] bg-[var(--aether-surface)] px-3 py-2 text-xs text-zinc-500 dark:text-zinc-400 hover:border-zinc-300 dark:hover:border-white/15 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
         >
           <span className="flex items-center gap-2 truncate">
             <Search className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-            <span className="truncate">Suchen &amp; springen…</span>
+            <span className="truncate">{t('nav.searchTrigger')}</span>
           </span>
           <kbd className="shrink-0 rounded-md border border-[var(--aether-border)] bg-zinc-100/80 dark:bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">
             ⌘K
@@ -193,8 +230,8 @@ function DesktopSidebar({ onOpenImportHub }: { onOpenImportHub: () => void }) {
         </button>
 
         {/* Primary Daily Workspaces */}
-        <nav aria-label="Hauptansichten" className="space-y-0.5">
-          {PRIMARY_WORKSPACES.map((item) => {
+        <nav aria-label={t('nav.primaryViews')} className="space-y-0.5">
+          {primaryWorkspaces.map((item) => {
             const hasScopedFilter =
               smartArea !== 'all' ||
               Boolean(selectedFolderId) ||
@@ -240,7 +277,7 @@ function DesktopSidebar({ onOpenImportHub }: { onOpenImportHub: () => void }) {
                     className={`text-[11px] tabular-nums ${
                       active
                         ? 'font-semibold text-[var(--aether-accent)]'
-                        : 'text-zinc-400 dark:text-zinc-500'
+                        : 'text-zinc-600 dark:text-zinc-400'
                     }`}
                   >
                     {badge}
@@ -253,31 +290,31 @@ function DesktopSidebar({ onOpenImportHub }: { onOpenImportHub: () => void }) {
 
         {/* Smart Collections */}
         <div className="space-y-0.5">
-          <div className="px-2.5 pb-1 text-[11px] font-semibold text-zinc-400 dark:text-zinc-500">
-            Sammlungen
+          <div className="px-2.5 pb-1 text-[11px] font-semibold text-zinc-600 dark:text-zinc-400">
+            {t('nav.collections')}
           </div>
           {[
             {
               id: 'pinned' as SmartArea,
-              label: 'Angepinnt',
+              label: t('nav.pinned'),
               icon: <Pin className="h-3.5 w-3.5 text-amber-500" />,
               count: counts.pinned,
             },
             {
               id: 'tasks' as SmartArea,
-              label: 'Aufgaben',
+              label: t('nav.tasks'),
               icon: <CheckSquare className="h-3.5 w-3.5 text-emerald-500" />,
               count: dueTasksCount,
             },
             {
               id: 'ai-blinded' as SmartArea,
-              label: 'Privat',
+              label: t('nav.private'),
               icon: <ShieldAlert className="h-3.5 w-3.5 text-rose-500" />,
               count: counts.aiBlinded,
             },
             {
               id: 'trash' as SmartArea,
-              label: 'Papierkorb',
+              label: t('nav.trash'),
               icon: <Trash2 className="h-3.5 w-3.5 text-zinc-400" />,
               count: trashCount,
             },
@@ -308,7 +345,7 @@ function DesktopSidebar({ onOpenImportHub }: { onOpenImportHub: () => void }) {
                     className={`text-[11px] tabular-nums ${
                       active
                         ? 'font-semibold text-[var(--aether-accent)]'
-                        : 'text-zinc-400 dark:text-zinc-500'
+                        : 'text-zinc-600 dark:text-zinc-400'
                     }`}
                   >
                     {s.count}
@@ -321,13 +358,13 @@ function DesktopSidebar({ onOpenImportHub }: { onOpenImportHub: () => void }) {
 
         {/* Folders */}
         <div className="space-y-0.5">
-          <div className="flex items-center justify-between px-2.5 pb-1 text-[11px] font-semibold text-zinc-400 dark:text-zinc-500">
-            <span>Ordner</span>
+          <div className="flex items-center justify-between px-2.5 pb-1 text-[11px] font-semibold text-zinc-600 dark:text-zinc-400">
+            <span>{t('nav.folders')}</span>
             <button
               type="button"
-              aria-label="Neuen Ordner erstellen"
+              aria-label={t('nav.newFolderAria')}
               onClick={() => setAddingFolder((v) => !v)}
-              className="rounded-md p-0.5 text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] hover:text-zinc-800 dark:hover:text-zinc-100 transition-colors"
+              className="rounded-md p-0.5 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
             >
               <FolderPlus className="h-3.5 w-3.5" />
             </button>
@@ -343,7 +380,7 @@ function DesktopSidebar({ onOpenImportHub }: { onOpenImportHub: () => void }) {
                 onBlur={() => {
                   if (!newFolderName.trim()) setAddingFolder(false);
                 }}
-                placeholder="Neuer Ordner…"
+                placeholder={t('nav.newFolder')}
                 className="w-full rounded-lg border border-[var(--aether-accent)]/50 bg-[var(--aether-surface)] px-2.5 py-1.5 text-xs focus:outline-none"
               />
             </form>
@@ -375,7 +412,7 @@ function DesktopSidebar({ onOpenImportHub }: { onOpenImportHub: () => void }) {
                     <span className="truncate">{folder.name}</span>
                   </span>
                   {folderCount > 0 && (
-                    <span className="text-[11px] text-zinc-400 dark:text-zinc-500 tabular-nums group-hover:hidden">
+                    <span className="text-[11px] text-zinc-600 dark:text-zinc-400 tabular-nums group-hover:hidden">
                       {folderCount}
                     </span>
                   )}
@@ -396,30 +433,69 @@ function DesktopSidebar({ onOpenImportHub }: { onOpenImportHub: () => void }) {
           })}
         </div>
 
-        {/* Studio / Visual Views */}
-        <div className="space-y-0.5">
-          <div className="px-2.5 pb-1 text-[11px] font-semibold text-zinc-400 dark:text-zinc-500">
-            Studio
-          </div>
-          {EXTRA_WORKSPACES.map((item) => {
-            const active = viewMode === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setViewMode(item.id)}
-                aria-current={active ? 'page' : undefined}
-                className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                  active
-                    ? 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent)]'
-                    : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-900/[0.04] dark:hover:bg-white/[0.04] hover:text-zinc-900 dark:hover:text-zinc-100'
-                }`}
+        {/* Progressive Disclosure: "Mehr" (Database, Graph, Canvas & Sync tucked away calmly) */}
+        <div>
+          <button
+            type="button"
+            onClick={() => setMoreOpen((v) => !v)}
+            aria-expanded={moreOpen}
+            className="flex w-full items-center justify-between px-2.5 py-1 text-[11px] font-semibold text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
+          >
+            <span>{t('nav.more')}</span>
+            {moreOpen ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+          </button>
+
+          <AnimatePresence initial={false}>
+            {moreOpen && (
+              <motion.div
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: 'auto', opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={SPRING_SNAPPY}
+                className="overflow-hidden pt-1 space-y-0.5"
               >
-                {item.icon}
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+                {extraWorkspaces.map((item) => {
+                  const active = viewMode === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setViewMode(item.id)}
+                      aria-current={active ? 'page' : undefined}
+                      className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                        active
+                          ? 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent)]'
+                          : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-900/[0.04] dark:hover:bg-white/[0.04] hover:text-zinc-900 dark:hover:text-zinc-100'
+                      }`}
+                    >
+                      {item.icon}
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={onOpenImportHub}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-900/[0.04] dark:hover:bg-white/[0.04] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
+                >
+                  <FolderSync className="h-4 w-4" />
+                  <span className="truncate">{t('nav.importHub')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setP2pModalOpen(true)}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-900/[0.04] dark:hover:bg-white/[0.04] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
+                >
+                  <Wifi className="h-4 w-4" />
+                  <span className="truncate">{t('nav.p2pSync')}</span>
+                </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
 
         {/* Progressive Disclosure: Tags & Object Types */}
@@ -428,9 +504,9 @@ function DesktopSidebar({ onOpenImportHub }: { onOpenImportHub: () => void }) {
             type="button"
             onClick={() => setFiltersOpen((v) => !v)}
             aria-expanded={filtersOpen}
-            className="flex w-full items-center justify-between px-2.5 py-1 text-[11px] font-semibold text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors"
+            className="flex w-full items-center justify-between px-2.5 py-1 text-[11px] font-semibold text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
           >
-            <span>Tags &amp; Typen</span>
+            <span>{t('nav.tagsAndTypes')}</span>
             {filtersOpen ? (
               <ChevronDown className="h-3.5 w-3.5" />
             ) : (
@@ -498,41 +574,24 @@ function DesktopSidebar({ onOpenImportHub }: { onOpenImportHub: () => void }) {
           <button
             type="button"
             onClick={() => setSecurityModalOpen(true)}
-            title="Privatsphäre & Tresor (100 % lokal)"
-            aria-label="Privatsphäre und Tresor öffnen"
+            title={t('nav.securityVault')}
+            aria-label={t('nav.securityVault')}
             className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 transition-colors"
           >
             <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-            <span>Lokal</span>
+            <span>{t('app.localBadge')}</span>
           </button>
 
           <div className="flex items-center gap-0.5">
             <button
               type="button"
-              onClick={onOpenImportHub}
-              title="Ordner-Sync, Kalender (.ics) & Offline-App"
-              aria-label="Ordner-Sync, Kalender und Import öffnen"
-              className="rounded-lg p-1.5 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
-            >
-              <FolderSync className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setP2pModalOpen(true)}
-              title="Geräte-Sync (P2P & QR)"
-              aria-label="Geräte-Sync öffnen"
-              className="rounded-lg p-1.5 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
-            >
-              <Wifi className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
               onClick={() => openSettings('general')}
-              title="Einstellungen (⌘,)"
-              aria-label="Einstellungen öffnen"
-              className="rounded-lg p-1.5 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
+              title={`${t('nav.settings')} (⌘,)`}
+              aria-label={t('nav.settings')}
+              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
             >
               <Settings className="h-3.5 w-3.5" />
+              <span>{t('nav.settings')}</span>
             </button>
           </div>
         </div>
@@ -561,23 +620,38 @@ function DesktopShell({
     createNote,
     createNoteFromTemplate,
     openNoteInEditor,
+    openSettings,
+    backupReminderDue,
+    dismissBackupReminder,
+    t,
   } = useVault();
 
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
   const [templatesOpen, setTemplatesOpen] = useState(false);
+
+  const viewLabels: Record<ViewMode, string> = {
+    daily: t('nav.today'),
+    documents: t('nav.notes'),
+    cards: t('nav.cards'),
+    database: t('nav.database'),
+    graph: t('nav.graph'),
+    canvas: t('nav.canvas'),
+  };
 
   const activeHeading =
     smartArea === 'trash'
-      ? 'Papierkorb'
+      ? t('nav.trash')
       : selectedFolderId
-        ? folders.find((f) => f.id === selectedFolderId)?.name ?? 'Ordner'
+        ? folders.find((f) => f.id === selectedFolderId)?.name ?? t('nav.folders')
         : smartArea === 'pinned'
-          ? 'Angepinnt'
+          ? t('nav.pinned')
           : smartArea === 'tasks'
-            ? 'Aufgaben'
+            ? t('nav.tasks')
             : smartArea === 'ai-blinded'
-              ? 'Privat'
-              : ALL_VIEW_LABELS[viewMode] ?? 'Notizen';
+              ? t('nav.private')
+              : viewLabels[viewMode] ?? t('nav.notes');
 
   const isEdgeToEdge = viewMode === 'documents';
 
@@ -607,7 +681,7 @@ function DesktopShell({
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
-              aria-label="Seitenleiste umschalten"
+              aria-label={t('nav.toggleSidebar')}
               onClick={() => setSidebarOpen((v) => !v)}
               className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
             >
@@ -624,7 +698,9 @@ function DesktopShell({
               {(viewMode === 'documents' || viewMode === 'cards') && (
                 <span className="hidden sm:inline text-xs text-zinc-400 dark:text-zinc-500 tabular-nums whitespace-nowrap">
                   {filteredNotes.length}{' '}
-                  {filteredNotes.length === 1 ? 'Eintrag' : 'Einträge'}
+                  {filteredNotes.length === 1
+                    ? t('common.entrySingular')
+                    : t('common.entryPlural')}
                 </span>
               )}
             </div>
@@ -636,8 +712,8 @@ function DesktopShell({
             <button
               type="button"
               onClick={onOpenVoice}
-              aria-label="Sprachnotiz und Brain-Dump öffnen"
-              title="Sprachnotiz & Brain-Dump"
+              aria-label={t('nav.voiceNote')}
+              title={t('nav.voiceNote')}
               className="rounded-lg p-2 text-zinc-500 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
             >
               <Mic className="h-4 w-4" />
@@ -646,10 +722,8 @@ function DesktopShell({
             <button
               type="button"
               onClick={toggleTheme}
-              aria-label={
-                theme === 'dark' ? 'Zum hellen Design wechseln' : 'Zum dunklen Design wechseln'
-              }
-              title={theme === 'dark' ? 'Helles Design' : 'Dunkles Design'}
+              aria-label={theme === 'dark' ? t('nav.themeLight') : t('nav.themeDark')}
+              title={theme === 'dark' ? t('nav.themeLight') : t('nav.themeDark')}
               className="rounded-lg p-2 text-zinc-500 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
             >
               {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
@@ -660,17 +734,17 @@ function DesktopShell({
                 type="button"
                 onClick={() => {
                   setSmartArea('all');
-                  const created = createNote({ title: 'Neue Notiz' });
+                  const created = createNote({ title: t('note.untitled') });
                   openNoteInEditor(created.id);
                 }}
                 className="inline-flex items-center gap-1.5 rounded-l-xl bg-[var(--aether-accent)] text-[var(--aether-accent-contrast)] pl-3.5 pr-2.5 py-1.5 text-xs font-semibold hover:opacity-92 transition-opacity whitespace-nowrap shadow-xs"
               >
                 <Plus className="h-3.5 w-3.5 stroke-[2.4]" />
-                Neue Notiz
+                {t('nav.newNote')}
               </button>
               <button
                 type="button"
-                aria-label="Aus Vorlage erstellen"
+                aria-label={t('nav.fromTemplate')}
                 aria-expanded={templatesOpen}
                 onClick={() => setTemplatesOpen((v) => !v)}
                 className="inline-flex items-center justify-center rounded-r-xl border-l border-black/15 dark:border-black/20 bg-[var(--aether-accent)] text-[var(--aether-accent-contrast)] px-2 py-1.5 hover:opacity-92 transition-opacity shadow-xs"
@@ -695,7 +769,7 @@ function DesktopShell({
                       <GlassSurface strong className="rounded-2xl p-2 shadow-2xl">
                         <div className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-400">
                           <Sparkles className="h-3 w-3 text-[var(--aether-accent)]" />
-                          Starten mit Vorlage
+                          {t('nav.startWithTemplate')}
                         </div>
                         <div className="space-y-0.5">
                           {NOTE_TEMPLATES.map((tpl) => (
@@ -734,18 +808,52 @@ function DesktopShell({
           </div>
         </header>
 
+        {/* Calm Monthly Backup Reminder Banner */}
+        {backupReminderDue && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-500/[0.08] px-4 py-2 text-xs text-amber-900 dark:text-amber-200"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Download className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span className="font-semibold">{t('settings.backupReminderDue')}:</span>
+              <span className="truncate opacity-85">{t('settings.backupReminderDueDesc')}</span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => openSettings('data')}
+                className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700 transition-colors"
+              >
+                {t('settings.backupNow')}
+              </button>
+              <button
+                type="button"
+                onClick={dismissBackupReminder}
+                className="rounded-lg px-2 py-1 text-[11px] font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-500/15 transition-colors"
+              >
+                {t('common.dismiss')}
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Workspace Viewport: Edge-to-Edge for Documents, Calm Padding for Boards/Hubs */}
         <main
-          className={`flex-1 min-h-0 ${
+          id="main-content"
+          tabIndex={-1}
+          className={`flex-1 min-h-0 focus:outline-none ${
             isEdgeToEdge ? 'overflow-hidden' : 'overflow-y-auto p-5 lg:p-7'
           }`}
         >
-          {viewMode === 'documents' && <DocumentsView />}
-          {viewMode === 'cards' && <CardsView />}
-          {viewMode === 'daily' && <DailyView />}
-          {viewMode === 'database' && <DatabaseView />}
-          {viewMode === 'graph' && <GraphView />}
-          {viewMode === 'canvas' && <CanvasView />}
+          <Suspense fallback={<ViewChunkFallback />}>
+            {viewMode === 'documents' && <DocumentsView />}
+            {viewMode === 'cards' && <CardsView />}
+            {viewMode === 'daily' && <DailyView />}
+            {viewMode === 'database' && <DatabaseView />}
+            {viewMode === 'graph' && <GraphView />}
+            {viewMode === 'canvas' && <CanvasView />}
+          </Suspense>
         </main>
       </div>
     </div>
@@ -756,23 +864,58 @@ function VaultWorkspaceShell() {
   const {
     ready,
     security,
+    recoveryAlert,
+    migrationRecoveryWords,
+    acknowledgeMigrationRecovery,
+    lastSaveError,
     toasts,
     dismissToast,
     pushToast,
     createNote,
     openNoteInEditor,
     setViewMode,
+    versionDrawerNoteId,
+    settingsModalOpen,
+    securityModalOpen,
+    p2pModalOpen,
+    commandPaletteOpen,
+    needsOnboarding,
+    t,
   } = useVault();
   const isMobile = useIsMobileViewport();
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
   const [importHubOpen, setImportHubOpen] = useState(false);
   const [mobileLaunchNoteId, setMobileLaunchNoteId] = useState<string | null>(null);
   const [mobileLaunchTab, setMobileLaunchTab] = useState<'notes' | 'today' | null>(null);
+  const [copiedMigrationWords, setCopiedMigrationWords] = useState(false);
   const launchHandledRef = useRef(false);
+
+  const downloadRecoveryBackup = () => {
+    if (!recoveryAlert) return;
+    const payload =
+      recoveryAlert.rawBackupJson ??
+      JSON.stringify(
+        {
+          code: recoveryAlert.code,
+          title: recoveryAlert.title,
+          detail: recoveryAlert.detail,
+          timestamp: new Date(recoveryAlert.timestamp).toISOString(),
+        },
+        null,
+        2
+      );
+    const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `aether-vault-recovery-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   // Handle Android TWA App Shortcuts (?action=new-note|voice|today) & Web Share Target (?share_*)
   useEffect(() => {
-    if (!ready || launchHandledRef.current || typeof window === 'undefined') return;
+    if (!ready || recoveryAlert || security.locked || needsOnboarding || launchHandledRef.current || typeof window === 'undefined') return;
     const search = window.location.search;
     if (!search) return;
 
@@ -807,13 +950,98 @@ function VaultWorkspaceShell() {
     } catch {
       // ignore restricted history environments
     }
-  }, [ready, createNote, openNoteInEditor, setViewMode, pushToast]);
+  }, [ready, recoveryAlert, security.locked, needsOnboarding, createNote, openNoteInEditor, setViewMode, pushToast]);
+
+  // Ensure local modal states are cleared whenever the vault locks (P1-1, A8)
+  useEffect(() => {
+    if (security.locked) {
+      setVoiceModalOpen(false);
+      setImportHubOpen(false);
+      setMobileLaunchNoteId(null);
+      setMobileLaunchTab(null);
+    }
+  }, [security.locked]);
 
   if (!ready) {
     return (
       <div className="flex h-screen items-center justify-center bg-[var(--aether-bg)] text-sm text-zinc-400">
-        Tresor wird geladen…
+        {t('app.loading')}
       </div>
+    );
+  }
+
+  // Strict Read-Only Recovery Screen on Storage / Payload Errors (zero writes, zero overwrites)
+  if (recoveryAlert) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[var(--aether-bg)] p-4">
+        <div className="w-full max-w-lg">
+          <GlassSurface strong className="rounded-3xl p-7 space-y-5">
+            <div className="flex items-start gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-rose-500/15 text-rose-500">
+                <ShieldAlert className="h-5 w-5" />
+              </div>
+              <div>
+                <h1 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
+                  {recoveryAlert.title}
+                </h1>
+                <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                  Geschützter Lesemodus · Auto-Save pausiert · Keine Daten überschrieben
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-rose-500/25 bg-rose-500/[0.07] p-3.5 text-xs leading-relaxed text-rose-700 dark:text-rose-200">
+              {recoveryAlert.detail}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={downloadRecoveryBackup}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--aether-accent)] px-4 py-2.5 text-xs font-semibold text-[var(--aether-accent-contrast)] hover:opacity-90 transition-opacity"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {recoveryAlert.rawBackupJson
+                  ? 'Rohdaten / Ciphertext sichern (.json)'
+                  : 'Fehlerdiagnose exportieren (.json)'}
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="rounded-xl border border-[var(--aether-border)] px-4 py-2.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-white/10"
+              >
+                Erneut versuchen
+              </button>
+            </div>
+          </GlassSurface>
+        </div>
+      </div>
+    );
+  }
+
+  // Strict DOM Isolation when locked (P1-1, A8): unmount workspace, editor, undo stack, focus timer & modals completely
+  if (security.locked) {
+    return (
+      <>
+        <LockScreen />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  // First-Run Onboarding (<= 3 screens, < 30s to first note)
+  if (needsOnboarding) {
+    return (
+      <Suspense
+        fallback={
+          <div className="flex h-screen items-center justify-center bg-[var(--aether-bg)] text-sm text-zinc-400">
+            {t('app.loading')}
+          </div>
+        }
+      >
+        <OnboardingFlow />
+        <OfflineIndicator />
+      </Suspense>
     );
   }
 
@@ -829,17 +1057,38 @@ function VaultWorkspaceShell() {
         );
       }}
     >
+      <a href="#main-content" className="skip-link">
+        Zum Inhalt springen
+      </a>
+
+      {lastSaveError && (
+        <div
+          role="alert"
+          className="fixed top-3 left-1/2 z-50 -translate-x-1/2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-medium text-amber-800 dark:text-amber-200 backdrop-blur-md shadow-lg"
+        >
+          Speichern fehlgeschlagen: {lastSaveError}
+        </div>
+      )}
+
       {isMobile ? (
-        <MobileShell
-          onOpenVoice={() => setVoiceModalOpen(true)}
-          onOpenImportHub={() => setImportHubOpen(true)}
-          launchNoteId={mobileLaunchNoteId}
-          launchTab={mobileLaunchTab}
-          onConsumeLaunch={() => {
-            setMobileLaunchNoteId(null);
-            setMobileLaunchTab(null);
-          }}
-        />
+        <Suspense
+          fallback={
+            <div className="flex h-screen items-center justify-center bg-[var(--aether-bg)] text-sm text-zinc-400">
+              Ansicht wird geladen…
+            </div>
+          }
+        >
+          <MobileShell
+            onOpenVoice={() => setVoiceModalOpen(true)}
+            onOpenImportHub={() => setImportHubOpen(true)}
+            launchNoteId={mobileLaunchNoteId}
+            launchTab={mobileLaunchTab}
+            onConsumeLaunch={() => {
+              setMobileLaunchNoteId(null);
+              setMobileLaunchTab(null);
+            }}
+          />
+        </Suspense>
       ) : (
         <DesktopShell
           onOpenVoice={() => setVoiceModalOpen(true)}
@@ -847,20 +1096,95 @@ function VaultWorkspaceShell() {
         />
       )}
 
-      {/* Shared Modals, Drawers & Lock Screen */}
-      <VersionHistoryDrawer />
-      <SettingsModal />
-      <SecurityVaultModal />
-      <P2PSyncModal />
-      <McpAgentHubModal />
-      <VoiceCaptureModal open={voiceModalOpen} onClose={() => setVoiceModalOpen(false)} />
-      <LocalIntegrationsHubModal open={importHubOpen} onClose={() => setImportHubOpen(false)} />
-      <CommandPalette
-        onOpenVoice={() => setVoiceModalOpen(true)}
-        onOpenImportHub={() => setImportHubOpen(true)}
-      />
+      {/* Shared Modals & Drawers — lazy-loaded on first open */}
+      <Suspense fallback={null}>
+        {versionDrawerNoteId && <VersionHistoryDrawer />}
+        {settingsModalOpen && <SettingsModal />}
+        {securityModalOpen && <SecurityVaultModal />}
+        {p2pModalOpen && <P2PSyncModal />}
+        {voiceModalOpen && (
+          <VoiceCaptureModal open={voiceModalOpen} onClose={() => setVoiceModalOpen(false)} />
+        )}
+        {importHubOpen && (
+          <LocalIntegrationsHubModal open={importHubOpen} onClose={() => setImportHubOpen(false)} />
+        )}
+        {commandPaletteOpen && (
+          <CommandPalette
+            onOpenVoice={() => setVoiceModalOpen(true)}
+            onOpenImportHub={() => setImportHubOpen(true)}
+          />
+        )}
+      </Suspense>
       <OfflineIndicator />
-      {security.locked && <LockScreen />}
+
+      {/* One-time Recovery Words Dialog after automatic v1 -> v2 Migration */}
+      {migrationRecoveryWords && !security.locked && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/75 p-4 backdrop-blur-md"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Tresor sicher auf Format v2 aktualisiert"
+        >
+          <div className="w-full max-w-lg">
+            <GlassSurface strong className="rounded-3xl p-6 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-500">
+                  <ShieldCheck className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-50">
+                    Tresor sicher auf Format v2 aktualisiert
+                  </h2>
+                  <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                    Dein bisheriger Tresor wurde vorher gesichert. Diese 12 neuen Recovery-Wörter können deinen Tresor künftig auch bei vergessener Passphrase entschlüsseln.
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-amber-500/30 bg-amber-500/[0.08] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-amber-800 dark:text-amber-200">
+                    Einmalige Anzeige — bitte offline sicher notieren
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(migrationRecoveryWords.join(' ')).catch(() => {});
+                      setCopiedMigrationWords(true);
+                      setTimeout(() => setCopiedMigrationWords(false), 2000);
+                    }}
+                    className="inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-300 hover:underline"
+                  >
+                    {copiedMigrationWords ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedMigrationWords ? 'Kopiert' : 'Kopieren'}
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5 font-mono text-[11px]">
+                  {migrationRecoveryWords.map((w, idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-lg bg-white/80 dark:bg-zinc-950/70 px-2 py-1 text-zinc-900 dark:text-zinc-100 tabular-nums"
+                    >
+                      <span className="mr-1 text-zinc-400">{idx + 1}.</span>
+                      {w}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={acknowledgeMigrationRecovery}
+                  className="rounded-xl bg-[var(--aether-accent)] px-4 py-2 text-xs font-semibold text-[var(--aether-accent-contrast)] hover:opacity-90"
+                >
+                  Ich habe die 12 Wörter sicher notiert
+                </button>
+              </div>
+            </GlassSurface>
+          </div>
+        </div>
+      )}
 
       {/* Quiet Toast Stack */}
       <div

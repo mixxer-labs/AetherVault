@@ -1,4 +1,10 @@
+import type { SupportedLocale } from './i18n/types';
+
+export type { SupportedLocale };
+
 export type ThemeMode = 'dark' | 'light';
+
+export type ThemePreference = 'system' | 'dark' | 'light';
 
 export type AccentTheme = 'blue' | 'graphite' | 'emerald' | 'amber';
 
@@ -19,6 +25,8 @@ export type NotePriority = 'Niedrig' | 'Mittel' | 'Hoch';
 export type CardTint = 'neutral' | 'sky' | 'indigo' | 'emerald' | 'amber' | 'rose' | 'violet';
 
 export interface UserPreferences {
+  language: SupportedLocale;
+  themePreference: ThemePreference;
   accent: AccentTheme;
   editorFontSize: EditorFontSize;
   editorWidth: EditorWidth;
@@ -28,6 +36,13 @@ export interface UserPreferences {
   reducedMotion: boolean;
   autoSnapshotMinutes: number; // 1, 2, 5, 10
   requireMcpTokenForWindowApi: boolean;
+  onboardingCompleted: boolean;
+  monthlyBackupReminder: boolean;
+  lastBackupAt?: number | null;
+  lastBackupVerifiedAt?: number | null;
+  autoBackupFileName?: string | null;
+  lastAutoBackupAt?: number | null;
+  backupReminderDismissedAt?: number | null;
 }
 
 export type BlockType =
@@ -45,7 +60,8 @@ export type BlockType =
   | 'code'
   | 'columns'
   | 'table'
-  | 'sketch';
+  | 'sketch'
+  | 'attachment';
 
 export type CalloutTone = 'info' | 'idea' | 'warning' | 'success';
 
@@ -68,6 +84,12 @@ export interface NoteBlock {
   tableData?: string[][];
   /** Embedded HTML5 sketch Data URL (strictly PNG/JPEG/WEBP base64) */
   sketchDataUrl?: string;
+  /** Encrypted-at-rest attachment/image payload stored inside the AES-256-GCM note record */
+  attachmentId?: string;
+  attachmentName?: string;
+  attachmentMime?: string;
+  attachmentSize?: number;
+  attachmentDataUrl?: string;
 }
 
 export interface NoteVersion {
@@ -198,16 +220,62 @@ export interface SyncState {
   logs: SyncLogEntry[];
 }
 
+export interface WrappedKeyEnvelope {
+  alg: 'AES-256-GCM';
+  kdf: 'PBKDF2-SHA256';
+  iterations: number;
+  saltHex: string;
+  ivHex: string;
+  wrappedKeyBase64: string;
+  version: 2;
+}
+
+export interface VaultRecoveryAlert {
+  code:
+    | 'STORAGE_READ_ERROR'
+    | 'CORRUPT_PAYLOAD'
+    | 'MISSING_ENCRYPTED_PAYLOAD'
+    | 'STORAGE_WRITE_ERROR';
+  title: string;
+  detail: string;
+  rawBackupJson?: string;
+  timestamp: number;
+}
+
+export interface PasskeyWrappedKeyEnvelope {
+  alg: 'AES-256-GCM';
+  kdf: 'WebAuthn-PRF-HKDF-SHA256';
+  credentialIdBase64: string;
+  prfSaltHex: string;
+  ivHex: string;
+  wrappedKeyBase64: string;
+  createdAt: number;
+  label?: string;
+  version: 2;
+}
+
 export interface VaultSecurityMeta {
   encryptionEnabled: boolean;
   locked: boolean;
   autoLockMinutes: number; // 0 = disabled
+  /** Key format version: 1 = legacy direct passphrase key, 2 = random DEK wrapped by passphrase & recovery */
+  keyFormatVersion?: 1 | 2;
+  /** Persisted PBKDF2 iterations for safe upgrades across KDF changes */
+  kdfIterations?: number;
   saltHex?: string;
   verifierCiphertext?: string;
   verifierIv?: string;
+  /** v2 wrapped DEK envelopes (neither plaintext DEK nor recovery words are ever persisted) */
+  wrappedByPassphrase?: WrappedKeyEnvelope;
+  wrappedByRecovery?: WrappedKeyEnvelope;
+  /** Optional Passkey / WebAuthn PRF wrapped DEK (passphrase always stays fallback) */
+  wrappedByPasskey?: PasskeyWrappedKeyEnvelope;
   /** Salted SHA-256 hash of recovery phrase — plaintext words are NEVER persisted to storage */
   recoveryHashHex?: string;
+  recoverySaltHex?: string;
   recoveryConfiguredAt?: number;
+  /** Set after automatic v1 -> v2 migration until user confirms the new 12 recovery words */
+  pendingMigrationRecoveryAck?: boolean;
   failedUnlockAttempts?: number;
   lockoutUntil?: number;
   cloudCallsCount: number; // Always 0

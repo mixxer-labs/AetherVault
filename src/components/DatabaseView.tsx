@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowRight,
@@ -19,10 +19,16 @@ import {
 import type { NotePriority, NoteStatus, ObjectType, VaultNote } from '../types';
 import { useVault } from '../context/VaultContext';
 import { getTodayIso } from '../data/seedVault';
-import { SPRING_FLUID, SPRING_SNAPPY } from '../utils/motion';
+import { computeVirtualRange } from '../utils/virtualWindow';
+import { SPRING_SNAPPY } from '../utils/motion';
 import { GlassSurface } from './GlassSurface';
 
 type DbLayout = 'kanban' | 'table' | 'gallery' | 'calendar';
+
+const DB_TABLE_ROW_HEIGHT = 48;
+const DB_TABLE_VIEWPORT_HEIGHT = 560;
+const DB_KANBAN_PAGE_SIZE = 40;
+const DB_GALLERY_PAGE_SIZE = 60;
 
 const STATUS_COLUMNS: NoteStatus[] = ['Entwurf', 'Aktiv', 'Wartend', 'Erledigt'];
 const PRIORITIES: NotePriority[] = ['Niedrig', 'Mittel', 'Hoch'];
@@ -42,6 +48,10 @@ export function DatabaseView() {
   const [sortBy, setSortBy] = useState<'updated' | 'title' | 'priority'>('updated');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [draggedNoteId, setDraggedNoteId] = useState<string | null>(null);
+  const [tableScrollTop, setTableScrollTop] = useState(0);
+  const [kanbanLimit, setKanbanLimit] = useState(DB_KANBAN_PAGE_SIZE);
+  const [galleryLimit, setGalleryLimit] = useState(DB_GALLERY_PAGE_SIZE);
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
   const todayIso = getTodayIso();
   const [calendarMonth, setCalendarMonth] = useState(() => {
     const d = new Date();
@@ -144,6 +154,31 @@ export function DatabaseView() {
     }
     return { calendarCells: cells, itemsByDate: byDate, undatedRows: undated };
   }, [calendarMonth, rows]);
+
+  const tableVirtual = useMemo(
+    () =>
+      computeVirtualRange({
+        itemCount: rows.length,
+        itemHeight: DB_TABLE_ROW_HEIGHT,
+        gap: 0,
+        viewportHeight: DB_TABLE_VIEWPORT_HEIGHT,
+        scrollTop: tableScrollTop,
+        overscan: 8,
+      }),
+    [rows.length, tableScrollTop]
+  );
+
+  const visibleTableRows = useMemo(
+    () => rows.slice(tableVirtual.startIndex, tableVirtual.endIndex),
+    [rows, tableVirtual.startIndex, tableVirtual.endIndex]
+  );
+
+  const tableBottomSpacerHeight = Math.max(
+    0,
+    tableVirtual.totalHeight -
+      tableVirtual.offsetTop -
+      visibleTableRows.length * DB_TABLE_ROW_HEIGHT
+  );
 
   return (
     <div className="space-y-4 pb-8">
@@ -389,11 +424,9 @@ export function DatabaseView() {
                 </div>
 
                 <div className="flex-1 space-y-2.5">
-                  {colItems.map((item) => (
-                    <motion.div
-                      layout
+                  {colItems.slice(0, kanbanLimit).map((item) => (
+                    <div
                       key={item.id}
-                      transition={SPRING_FLUID}
                       draggable
                       onDragStart={() => setDraggedNoteId(item.id)}
                       onDragEnd={() => setDraggedNoteId(null)}
@@ -440,8 +473,18 @@ export function DatabaseView() {
                           </button>
                         </div>
                       </GlassSurface>
-                    </motion.div>
+                    </div>
                   ))}
+
+                  {colItems.length > kanbanLimit && (
+                    <button
+                      type="button"
+                      onClick={() => setKanbanLimit((n) => n + DB_KANBAN_PAGE_SIZE)}
+                      className="w-full rounded-xl border border-dashed border-slate-300 dark:border-white/15 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/50 dark:hover:bg-white/[0.06] transition-colors"
+                    >
+                      +{Math.min(DB_KANBAN_PAGE_SIZE, colItems.length - kanbanLimit)} weitere laden ({colItems.length - kanbanLimit} verbleibend)
+                    </button>
+                  )}
 
                   {colItems.length === 0 && (
                     <div className="rounded-xl border border-dashed border-slate-300/70 dark:border-white/10 p-5 text-center text-xs text-slate-400">
@@ -455,110 +498,129 @@ export function DatabaseView() {
         </div>
       )}
 
-      {/* 2. INLINE EDITABLE TABLE */}
+      {/* 2. VIRTUALIZED INLINE EDITABLE TABLE */}
       {layout === 'table' && (
-        <GlassSurface className="rounded-2xl overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-200/70 dark:border-white/[0.08] text-slate-500 dark:text-slate-400">
-                <th className="px-4 py-3 font-medium">Titel</th>
-                <th className="px-3 py-3 font-medium">Ordner</th>
-                <th className="px-3 py-3 font-medium">Typ</th>
-                <th className="px-3 py-3 font-medium">Status</th>
-                <th className="px-3 py-3 font-medium">Priorität</th>
-                <th className="px-3 py-3 font-medium">Fälligkeit</th>
-                <th className="px-3 py-3 font-medium">KI-Schutz</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200/60 dark:divide-white/[0.06]">
-              {rows.map((item) => (
-                <tr
-                  key={item.id}
-                  className="hover:bg-slate-100/60 dark:hover:bg-white/[0.03] transition-colors"
-                >
-                  <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">
-                    <button
-                      type="button"
-                      onClick={() => openNoteInEditor(item.id)}
-                      className="text-left hover:text-sky-500 transition-colors"
-                    >
-                      {item.title}
-                    </button>
-                  </td>
-                  <td className="px-3 py-2.5 text-slate-500 dark:text-slate-400">
-                    {folderMap[item.folderId] ?? 'Alltag'}
-                  </td>
-                  <td className="px-3 py-2.5 text-slate-600 dark:text-slate-300">
-                    {item.objectType}
-                  </td>
-                  <td className="px-3 py-2.5">
-                    <select
-                      aria-label={`Status für ${item.title}`}
-                      value={item.status}
-                      onChange={(e) =>
-                        updateNote(item.id, { status: e.target.value as NoteStatus })
-                      }
-                      className="rounded-md border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-slate-900/80 px-2 py-1 text-xs"
-                    >
-                      {STATUS_COLUMNS.map((s) => (
-                        <option key={s} value={s}>
-                          {s}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
-                  <td className="px-3 py-2.5">
-                    <select
-                      aria-label={`Priorität für ${item.title}`}
-                      value={item.priority}
-                      onChange={(e) =>
-                        updateNote(item.id, { priority: e.target.value as NotePriority })
-                      }
-                      className="rounded-md border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-slate-900/80 px-2 py-1 text-xs"
-                    >
-                      {PRIORITIES.map((p) => (
-                        <option key={p} value={p}>
-                          {p}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
-                  <td className="px-3 py-2.5 tabular-nums">
-                    <input
-                      type="date"
-                      aria-label={`Fälligkeit für ${item.title}`}
-                      value={item.dueDate ?? ''}
-                      onChange={(e) =>
-                        updateNote(item.id, { dueDate: e.target.value || undefined })
-                      }
-                      className="rounded-md border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-slate-900/80 px-2 py-1 text-xs"
-                    />
-                  </td>
-                  <td className="px-3 py-2.5">
-                    <button
-                      type="button"
-                      onClick={() => updateNote(item.id, { aiBlinded: !item.aiBlinded })}
-                      className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
-                        item.aiBlinded
-                          ? 'bg-rose-500/15 text-rose-500'
-                          : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-white/10'
-                      }`}
-                    >
-                      {item.aiBlinded ? (
-                        <>
-                          <EyeOff className="h-3 w-3" /> KI-Privat
-                        </>
-                      ) : (
-                        <>
-                          <Eye className="h-3 w-3" /> Freigegeben
-                        </>
-                      )}
-                    </button>
-                  </td>
+        <GlassSurface className="rounded-2xl overflow-hidden">
+          <div
+            ref={tableScrollRef}
+            onScroll={(e) => setTableScrollTop(e.currentTarget.scrollTop)}
+            data-testid="database-table-scroll"
+            className="max-h-[560px] overflow-auto"
+          >
+            <table className="w-full text-left text-xs">
+              <thead className="sticky top-0 z-10 bg-[var(--aether-surface)]">
+                <tr className="border-b border-slate-200/70 dark:border-white/[0.08] text-slate-500 dark:text-slate-400">
+                  <th className="px-4 py-3 font-medium">Titel</th>
+                  <th className="px-3 py-3 font-medium">Ordner</th>
+                  <th className="px-3 py-3 font-medium">Typ</th>
+                  <th className="px-3 py-3 font-medium">Status</th>
+                  <th className="px-3 py-3 font-medium">Priorität</th>
+                  <th className="px-3 py-3 font-medium">Fälligkeit</th>
+                  <th className="px-3 py-3 font-medium">KI-Schutz</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-200/60 dark:divide-white/[0.06]">
+                {tableVirtual.offsetTop > 0 && (
+                  <tr aria-hidden="true">
+                    <td colSpan={7} style={{ height: `${tableVirtual.offsetTop}px`, padding: 0 }} />
+                  </tr>
+                )}
+                {visibleTableRows.map((item) => (
+                  <tr
+                    key={item.id}
+                    data-testid="database-table-row"
+                    style={{ height: `${DB_TABLE_ROW_HEIGHT}px` }}
+                    className="hover:bg-slate-100/60 dark:hover:bg-white/[0.03] transition-colors"
+                  >
+                    <td className="px-4 py-2 font-medium text-slate-900 dark:text-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => openNoteInEditor(item.id)}
+                        className="text-left hover:text-sky-500 transition-colors"
+                      >
+                        {item.title}
+                      </button>
+                    </td>
+                    <td className="px-3 py-2 text-slate-500 dark:text-slate-400">
+                      {folderMap[item.folderId] ?? 'Alltag'}
+                    </td>
+                    <td className="px-3 py-2 text-slate-600 dark:text-slate-300">
+                      {item.objectType}
+                    </td>
+                    <td className="px-3 py-2">
+                      <select
+                        aria-label={`Status für ${item.title}`}
+                        value={item.status}
+                        onChange={(e) =>
+                          updateNote(item.id, { status: e.target.value as NoteStatus })
+                        }
+                        className="rounded-md border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-slate-900/80 px-2 py-1 text-xs"
+                      >
+                        {STATUS_COLUMNS.map((s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="px-3 py-2">
+                      <select
+                        aria-label={`Priorität für ${item.title}`}
+                        value={item.priority}
+                        onChange={(e) =>
+                          updateNote(item.id, { priority: e.target.value as NotePriority })
+                        }
+                        className="rounded-md border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-slate-900/80 px-2 py-1 text-xs"
+                      >
+                        {PRIORITIES.map((p) => (
+                          <option key={p} value={p}>
+                            {p}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="px-3 py-2 tabular-nums">
+                      <input
+                        type="date"
+                        aria-label={`Fälligkeit für ${item.title}`}
+                        value={item.dueDate ?? ''}
+                        onChange={(e) =>
+                          updateNote(item.id, { dueDate: e.target.value || undefined })
+                        }
+                        className="rounded-md border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-slate-900/80 px-2 py-1 text-xs"
+                      />
+                    </td>
+                    <td className="px-3 py-2">
+                      <button
+                        type="button"
+                        onClick={() => updateNote(item.id, { aiBlinded: !item.aiBlinded })}
+                        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                          item.aiBlinded
+                            ? 'bg-rose-500/15 text-rose-500'
+                            : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-white/10'
+                        }`}
+                      >
+                        {item.aiBlinded ? (
+                          <>
+                            <EyeOff className="h-3 w-3" /> KI-Privat
+                          </>
+                        ) : (
+                          <>
+                            <Eye className="h-3 w-3" /> Freigegeben
+                          </>
+                        )}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {tableBottomSpacerHeight > 0 && (
+                  <tr aria-hidden="true">
+                    <td colSpan={7} style={{ height: `${tableBottomSpacerHeight}px`, padding: 0 }} />
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
           {rows.length === 0 && (
             <div className="p-8 text-center text-xs text-slate-400">
               Keine Objekte entsprechen den aktiven Filtern.
@@ -567,31 +629,44 @@ export function DatabaseView() {
         </GlassSurface>
       )}
 
-      {/* 3. GALLERY VIEW */}
+      {/* 3. GALLERY VIEW (progressive window for 5,000+ notes) */}
       {layout === 'gallery' && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {rows.map((item) => (
-            <GlassSurface
-              key={item.id}
-              tint={item.tint}
-              onClick={() => openNoteInEditor(item.id)}
-              className="rounded-2xl p-4 cursor-pointer hover:shadow-xl transition-shadow"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-50">
-                  {item.title}
-                </h3>
-                {item.aiBlinded && <ShieldAlert className="h-4 w-4 shrink-0 text-rose-500" />}
-              </div>
-              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                {folderMap[item.folderId] ?? 'Alltag'} · {item.objectType} · {item.status} ·{' '}
-                {item.priority}
-              </div>
-              <p className="mt-2.5 text-xs text-slate-600 dark:text-slate-300 line-clamp-3">
-                {item.blocks.find((b) => b.content)?.content || 'Keine Vorschau'}
-              </p>
-            </GlassSurface>
-          ))}
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {rows.slice(0, galleryLimit).map((item) => (
+              <GlassSurface
+                key={item.id}
+                tint={item.tint}
+                onClick={() => openNoteInEditor(item.id)}
+                className="rounded-2xl p-4 cursor-pointer hover:shadow-xl transition-shadow"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-50">
+                    {item.title}
+                  </h3>
+                  {item.aiBlinded && <ShieldAlert className="h-4 w-4 shrink-0 text-rose-500" />}
+                </div>
+                <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  {folderMap[item.folderId] ?? 'Alltag'} · {item.objectType} · {item.status} ·{' '}
+                  {item.priority}
+                </div>
+                <p className="mt-2.5 text-xs text-slate-600 dark:text-slate-300 line-clamp-3">
+                  {item.blocks.find((b) => b.content)?.content || 'Keine Vorschau'}
+                </p>
+              </GlassSurface>
+            ))}
+          </div>
+          {rows.length > galleryLimit && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => setGalleryLimit((n) => n + DB_GALLERY_PAGE_SIZE)}
+                className="rounded-xl border border-[var(--aether-border)] bg-[var(--aether-surface)] px-4 py-2 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:border-[var(--aether-accent)]/50 transition-colors"
+              >
+                +{Math.min(DB_GALLERY_PAGE_SIZE, rows.length - galleryLimit)} weitere Karten laden ({rows.length - galleryLimit} verbleibend)
+              </button>
+            </div>
+          )}
         </div>
       )}
 
